@@ -1,3 +1,13 @@
-export type { Option as AsyncWaveOptions } from './@types';
-export { PromiseCircularityError } from './utils';
+export type {
+  AsyncWaveErrorContext,
+  AsyncWaveErrorPhase,
+  AsyncWaveOptions,
+  DynamicTaskList,
+  OnBefore,
+  OnError,
+  OnSettled,
+  OnSuccess,
+  PipelineStep,
+  ResolveInitial,
+} from './@types';
 export { asyncWave } from './core';

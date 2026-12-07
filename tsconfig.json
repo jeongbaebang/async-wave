@@ -1,17 +1,16 @@
 {
   "compilerOptions": {
-    "moduleResolution": "node",
-    "target": "ES6",
+    "target": "ES2020",
     "module": "ESNext",
-    "declaration": true, // 타입 선언 파일 생성
-    "declarationDir": "./dist/types", // 타입 선언 파일 출력 디렉토리
-    "outDir": "./dist", // 컴파일된 파일 출력 디렉토리
-    "noEmit": false, // 파일 출력 활성화
+    "moduleResolution": "bundler",
+    "lib": ["ES2020"],
     "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
     "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "types": ["node"]
   },
-  "include": ["src"],
-  "exclude": ["node_modules"]
+  "include": ["src", "tsdown.config.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist"]
 }
