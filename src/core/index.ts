@@ -1,6 +1,4 @@
 import type {
-  AsyncWaveErrorContext,
-  AsyncWaveErrorPhase,
   AsyncWaveOptions,
   DynamicTaskList,
   PipelineStep,
@@ -9,9 +7,17 @@ import type {
 import {
   type CancellationController,
   createCancellation,
-  getAbortReason,
 } from './cancellation';
-import { normalizeOptions, validateTimeout } from './options';
+import { normalizeOptions } from './options';
+import {
+  type ExecutionOutcome,
+  type ExecutionTracker,
+  guardInitialPromise,
+  notifySettled,
+  resolveErrorOutcome,
+  runPipeline,
+  validateExecutionInputs,
+} from './pipeline';
 
 /**
  * Executes an initial value or task followed by sequential callbacks as a `Promise` pipeline,
@@ -165,118 +171,59 @@ export async function asyncWave<R = unknown, E = never>(
   const { onBefore, onSuccess, onError, onSettled, signal, rawTimeout } =
     normalizeOptions(options);
 
-  // `onBefore`가 실패할 때 이미 거부된 `tasks[0]` 프로미스가 미처리 거부(unhandledRejection)를 일으키지 않게 방어한다.
-  if (Array.isArray(tasks) && tasks.length > 0 && tasks[0] instanceof Promise) {
-    tasks[0].catch(() => {});
-  }
+  guardInitialPromise(tasks);
 
-  // 모든 입력과 훅이 동기 함수여도 항상 비동기로 실행한다.
+  // 모든 단계와 훅이 동기 함수여도 호출 직후 마이크로태스크를 한 번 양보해 비동기 실행 보장
   await Promise.resolve();
 
-  let phase: AsyncWaveErrorPhase = 'pipeline';
-  let stepIndex: number | undefined;
-  let stepName: string | undefined;
-  let pipelineResult: unknown;
-  let finalValue: unknown;
-  let succeeded = false;
-  let hasError = false;
-  let settledError: unknown;
-  let shouldRethrow = false;
+  const tracker: ExecutionTracker = { phase: 'pipeline' };
   let cancellation: CancellationController | undefined;
+  let outcome: ExecutionOutcome<R, Awaited<E>>;
 
   try {
-    if (!Array.isArray(tasks)) {
-      throw new TypeError('asyncWave expects an array as its first argument.');
-    }
-
-    const validTimeout = validateTimeout(rawTimeout);
-
-    if (signal?.aborted) {
-      phase = 'before';
-      throw getAbortReason(signal);
-    }
-
+    const validTimeout = validateExecutionInputs(
+      tasks,
+      rawTimeout,
+      signal,
+      tracker,
+    );
     cancellation = createCancellation(signal, validTimeout);
+    // 실행 도중 외부에서 원본 배열을 바꿔도 파이프라인이 흔들리지 않게 얕게 복사
     const copiedTasks = [...tasks];
 
     if (onBefore) {
-      phase = 'before';
+      tracker.phase = 'before';
       await cancellation.race(onBefore());
     }
 
-    phase = 'pipeline';
-    if (copiedTasks.length === 0) {
-      pipelineResult = undefined;
-    } else {
-      stepIndex = 0;
-      const first = copiedTasks[0];
-      stepName =
-        typeof first === 'function' && first.name ? first.name : undefined;
-      pipelineResult = await cancellation.race(
-        typeof first === 'function' ? (first as () => unknown)() : first,
-      );
-
-      for (let i = 1; i < copiedTasks.length; i += 1) {
-        stepIndex = i;
-        stepName = undefined;
-        const step = copiedTasks[i];
-        if (typeof step !== 'function') {
-          throw new TypeError(
-            `asyncWave expected a function at index ${i}, but received ${step === null ? 'null' : typeof step}.`,
-          );
-        }
-        stepName = step.name || undefined;
-        pipelineResult = await cancellation.race(
-          (step as (input: unknown) => unknown)(pipelineResult),
-        );
-      }
-    }
+    tracker.phase = 'pipeline';
+    const pipelineResult = await runPipeline(
+      copiedTasks,
+      cancellation,
+      tracker,
+    );
 
     if (onSuccess) {
-      phase = 'success';
-      stepIndex = undefined;
-      stepName = undefined;
+      tracker.phase = 'success';
+      tracker.stepIndex = undefined;
+      tracker.stepName = undefined;
       await cancellation.race(onSuccess(pipelineResult as R));
     }
 
+    // onSettled 대기 중 기존 타이머나 signal이 뒤늦게 터지지 않게 여기서 정리
     cancellation.cleanup();
-    succeeded = true;
-    finalValue = pipelineResult;
+    outcome = { kind: 'fulfilled', value: pipelineResult as R };
   } catch (error) {
+    // onError 실행 전에 타이머·리스너 정리
     cancellation?.cleanup();
-    hasError = true;
-    settledError = error;
-
-    if (onError) {
-      const context: AsyncWaveErrorContext =
-        phase === 'pipeline' && stepIndex !== undefined
-          ? stepName !== undefined
-            ? { phase, stepIndex, stepName }
-            : { phase, stepIndex }
-          : { phase };
-
-      try {
-        finalValue = await onError(error, context);
-      } catch (rethrowError) {
-        settledError = rethrowError;
-        shouldRethrow = true;
-      }
-    } else {
-      shouldRethrow = true;
-    }
-  } finally {
-    cancellation?.cleanup();
-    if (onSettled) {
-      await onSettled(
-        succeeded ? (pipelineResult as R) : undefined,
-        hasError ? settledError : undefined,
-      );
-    }
+    outcome = await resolveErrorOutcome(error, tracker, onError);
   }
 
-  if (shouldRethrow) {
-    throw settledError;
+  await notifySettled(outcome, onSettled);
+
+  if (outcome.kind === 'rejected') {
+    throw outcome.error;
   }
 
-  return finalValue as R | Awaited<E>;
+  return outcome.value;
 }
