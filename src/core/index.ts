@@ -143,7 +143,7 @@ export function asyncWave<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, E = never>(
 ): Promise<Awaited<T9> | Awaited<E>>;
 export function asyncWave<
   R = unknown,
-  T extends readonly unknown[] = readonly unknown[],
+  const T extends readonly unknown[] = readonly unknown[],
 >(
   tasks: DynamicTaskList<T>,
   options?: Omit<AsyncWaveOptions<R, never>, 'onError'> & {
@@ -153,7 +153,7 @@ export function asyncWave<
 export function asyncWave<
   R = unknown,
   E = unknown,
-  T extends readonly unknown[] = readonly unknown[],
+  const T extends readonly unknown[] = readonly unknown[],
 >(
   tasks: DynamicTaskList<T>,
   options?: AsyncWaveOptions<R, E>,

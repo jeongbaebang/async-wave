@@ -105,4 +105,65 @@ describe('asyncWave 타입 추론', () => {
     // @ts-expect-error number 반환값을 (s: string) => number 함수에 넘길 수 없다
     asyncWave([10, (s: string) => s.length]);
   });
+
+  test('외부 변수로 분리한 AsyncWaveOptions를 전달해도 단계별 타입 추론이 유지된다', () => {
+    const controller = new AbortController();
+    const options: AsyncWaveOptions<number, 'fallback'> = {
+      signal: controller.signal,
+      timeout: 1000,
+      onSuccess: (n) => {
+        expectTypeOf(n).toEqualTypeOf<number>();
+      },
+      onError: () => 'fallback',
+    };
+
+    const result = asyncWave(
+      [
+        '42',
+        (s) => {
+          expectTypeOf(s).toEqualTypeOf<string>();
+          return Number(s);
+        },
+      ],
+      options,
+    );
+
+    expectTypeOf(result).toEqualTypeOf<Promise<number | 'fallback'>>();
+  });
+
+  test('인라인 옵션에서 onSuccess 파라미터 타입을 명시해도 단계별 타입 추론이 유지된다', () => {
+    const result = asyncWave(
+      [
+        '42',
+        (s) => {
+          expectTypeOf(s).toEqualTypeOf<string>();
+          return Number(s);
+        },
+      ],
+      {
+        onSuccess: (_n: number) => {},
+      },
+    );
+
+    expectTypeOf(result).toEqualTypeOf<Promise<number>>();
+  });
+
+  test('외부 옵션 타입이 파이프라인 결과와 다르면 컴파일 에러가 난다', () => {
+    const wrongOptions: AsyncWaveOptions<boolean, 'fallback'> = {
+      onSuccess: (_b) => {},
+    };
+
+    // @ts-expect-error number 결과 파이프라인에 AsyncWaveOptions<boolean, 'fallback'>을 넘길 수 없다
+    asyncWave(['42', (s) => Number(s)], wrongOptions);
+  });
+
+  test('파이프라인 반환 타입이 unknown이어도 onSuccess 파라미터가 unknown으로 추론된다', () => {
+    const result = asyncWave(['42', (_s): unknown => null], {
+      onSuccess: (data) => {
+        expectTypeOf(data).toEqualTypeOf<unknown>();
+      },
+    });
+
+    expectTypeOf(result).toEqualTypeOf<Promise<unknown>>();
+  });
 });

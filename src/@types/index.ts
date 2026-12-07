@@ -30,11 +30,11 @@ export interface AsyncWaveOptions<T, E = never> {
   /** Runs before `tasks[0]`. Supports sync and async functions; failure skips the pipeline and `onSuccess`. */
   onBefore?: OnBefore;
   /** Runs after the pipeline succeeds. Side-effect hook; its return value does not overwrite the pipeline result. */
-  onSuccess?: OnSuccess<T>;
+  onSuccess?(result: T): void | Promise<void>;
   /** Receives the original error and location context. Returning a value recovers the Promise; throwing rejects. */
   onError?: OnError<E>;
   /** Runs once at the end regardless of outcome. Awaited before settling; return value is ignored. */
-  onSettled?: OnSettled<T>;
+  onSettled?(data: T | undefined, error: unknown): void | Promise<void>;
   /** Cancels execution immediately if already aborted or when `abort()` fires mid-flight. */
   signal?: AbortSignal;
   /** Maximum duration in milliseconds for the entire run (`RangeError` if not positive finite; `TimeoutError` on timeout). */
