@@ -31,13 +31,13 @@ export interface AsyncWaveOptions<T, E = never> {
   onBefore?: OnBefore;
   /** Runs after the pipeline succeeds. Side-effect hook; its return value does not overwrite the pipeline result. */
   onSuccess?(result: T): void | Promise<void>;
-  /** Receives the original error and location context. Returning a value recovers the Promise; throwing rejects. */
+  /** Receives the original error and location context. Returning any value (including `void`/`undefined`) recovers the Promise; re-throw `error` to keep it rejected. */
   onError?: OnError<E>;
-  /** Runs once at the end regardless of outcome. Awaited before settling; return value is ignored. */
+  /** Runs once at the end regardless of outcome: receives `(result, undefined)` on success, or `(undefined, error)` on failure and after `onError` recovery. Awaited before settling; return value is ignored. */
   onSettled?(data: T | undefined, error: unknown): void | Promise<void>;
-  /** Cancels execution immediately if already aborted or when `abort()` fires mid-flight. */
+  /** Cancels execution immediately if already aborted or when `abort()` fires mid-flight. Check `error.name === 'AbortError'` rather than `instanceof DOMException`. */
   signal?: AbortSignal;
-  /** Maximum duration in milliseconds for the entire run (`RangeError` if not positive finite; `TimeoutError` on timeout). */
+  /** Maximum duration in milliseconds for the entire run (`RangeError` if not positive finite; rejects with an `Error` named `'TimeoutError'` on timeout — check `error.name === 'TimeoutError'`). */
   timeout?: number;
 }
 

@@ -171,7 +171,10 @@ export async function asyncWave<R = unknown, E = never>(
   const { onBefore, onSuccess, onError, onSettled, signal, rawTimeout } =
     normalizeOptions(options);
 
-  guardInitialPromise(tasks);
+  // 호출 직후 동기 코드에서 원본 배열이 바뀌어도 전달 시점의 단계를 유지하도록 먼저 복사
+  const taskSnapshot = Array.isArray(tasks) ? tasks.slice() : tasks;
+
+  guardInitialPromise(taskSnapshot);
 
   // 모든 단계와 훅이 동기 함수여도 호출 직후 마이크로태스크를 한 번 양보해 비동기 실행 보장
   await Promise.resolve();
@@ -182,14 +185,12 @@ export async function asyncWave<R = unknown, E = never>(
 
   try {
     const validTimeout = validateExecutionInputs(
-      tasks,
+      taskSnapshot,
       rawTimeout,
       signal,
       tracker,
     );
     cancellation = createCancellation(signal, validTimeout);
-    // 실행 도중 외부에서 원본 배열을 바꿔도 파이프라인이 흔들리지 않게 얕게 복사
-    const copiedTasks = [...tasks];
 
     if (onBefore) {
       tracker.phase = 'before';
@@ -198,7 +199,7 @@ export async function asyncWave<R = unknown, E = never>(
 
     tracker.phase = 'pipeline';
     const pipelineResult = await runPipeline(
-      copiedTasks,
+      taskSnapshot,
       cancellation,
       tracker,
     );

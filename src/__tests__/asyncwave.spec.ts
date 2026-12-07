@@ -203,6 +203,30 @@ describe('asyncWave', () => {
       expect(result).toBe(40);
       expect(tasks).toEqual([10, add10, add20]);
     });
+
+    test('호출 직후 동기 코드에서 원본 tasks 배열을 비우거나 수정해도 호출 시점의 단계를 실행한다', async () => {
+      const mutableTasks: Array<number | ((n: number) => number)> = [
+        10,
+        add10,
+        add20,
+      ];
+      const clearedPromise = asyncWave<number>(mutableTasks);
+      mutableTasks.length = 0;
+      await expect(clearedPromise).resolves.toBe(40);
+
+      const pushedTasks: Array<number | ((n: number) => number)> = [10, add10];
+      const pushedPromise = asyncWave<number>(pushedTasks);
+      pushedTasks.push(add20);
+      await expect(pushedPromise).resolves.toBe(20);
+
+      const replacedTasks: Array<number | ((n: number) => number)> = [
+        10,
+        add10,
+      ];
+      const replacedPromise = asyncWave<number>(replacedTasks);
+      replacedTasks[0] = 999;
+      await expect(replacedPromise).resolves.toBe(20);
+    });
   });
 
   describe('비동기 실행 타이밍과 격리', () => {

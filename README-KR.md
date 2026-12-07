@@ -24,7 +24,10 @@ import { asyncWave } from 'async-wave';
 const profile = await asyncWave([userId, fetchUser, formatProfile], {
   onBefore: () => setLoading(true),
   onSuccess: (data) => console.log('Loaded:', data),
-  onError: (error) => showErrorToast(error),
+  onError: (error) => {
+    showErrorToast(error);
+    throw error; // 실패를 유지하려면 다시 던짐 (값을 반환하면 그 값으로 복구)
+  },
   onSettled: () => setLoading(false),
 });
 ```
@@ -95,6 +98,7 @@ try {
     error instanceof Error ? error.message : '요청을 처리하지 못했습니다.',
   );
   reportError({ step, error });
+  throw error;
 } finally {
   setUploading(false);
 }
@@ -114,6 +118,7 @@ const profile = await asyncWave(
         error instanceof Error ? error.message : '요청을 처리하지 못했습니다.',
       );
       reportError({ phase, stepIndex, stepName, error });
+      throw error;
     },
     onSettled: () => setUploading(false),
   },
@@ -252,10 +257,10 @@ asyncWave(tasks, options?)
 | --- | --- | --- |
 | `onBefore` | `() => void \| Promise<void>` | `tasks[0]` 실행 전에 호출합니다. 동기·비동기 모두 가능하며 실패하면 본 체인과 `onSuccess`를 건너뜁니다. |
 | `onSuccess` | `(result: T) => void \| Promise<void>` | 체인이 성공하면 최종 결과를 받아 실행합니다. 부수 효과 훅이므로 반환값은 최종 결과에 영향을 주지 않습니다. |
-| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | 발생한 원본 에러와 실패 위치 컨텍스트를 받습니다. 값을 반환하면 복구 값으로 이행하고, 다시 던지면 거부합니다. |
-| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | 성공·복구·실패와 무관하게 마지막에 1회 실행합니다. 비동기 완료까지 기다리며 반환값은 무시합니다. 내부에서 예외를 던지면 최종 Promise가 그 에러로 거부됩니다. |
-| `signal` | `AbortSignal` | 이미 취소되었거나 실행 도중 `abort()`가 호출되면 파이프라인을 즉시 중단합니다. `signal.reason`이 있으면 그대로, 없으면 `AbortError`로 거부합니다. |
-| `timeout` | `number` | 밀리초 단위 제한 시간입니다. 양의 유한수가 아니면 `RangeError`로, 시간 초과 시 `TimeoutError`로 거부합니다. |
+| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | 발생한 원본 에러와 실패 위치 컨텍스트를 받습니다. `Promise.prototype.catch`처럼 값(`void`·`undefined` 포함)을 반환하면 그 값으로 복구하며 반환 타입이 `Promise<T \| E>`로 넓어집니다. 로깅만 하고 실패를 유지하려면 `throw error`로 다시 던져야 합니다. |
+| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | 성공·복구·실패와 무관하게 마지막에 1회 실행합니다. 성공하면 `(data, undefined)`를, 실패하거나 `onError`로 복구되면 `(undefined, 원본 에러)`를 받습니다. 비동기 완료까지 기다리고 반환값은 무시하며, 내부에서 예외를 던지면 최종 Promise가 그 에러로 거부됩니다. |
+| `signal` | `AbortSignal` | 이미 취소됐거나 실행 도중 `abort()`를 호출하면 파이프라인을 즉시 중단합니다. `signal.reason`이 있으면 그대로, 없으면 `name`이 `'AbortError'`인 `Error`로 거부합니다. 런타임별 `DOMException` 차이를 피하려면 `error instanceof Error && error.name === 'AbortError'`로 분기하세요. |
+| `timeout` | `number` | 밀리초 단위 제한 시간입니다. 양의 유한수가 아니면 `RangeError`로 거부합니다. 시간 초과 시 `name`이 `'TimeoutError'`인 `Error`를 던지므로 `instanceof DOMException` 대신 `error.name === 'TimeoutError'`로 분기하세요. |
 
 ### 취소와 타임아웃 동작 범위
 
@@ -287,6 +292,8 @@ await asyncWave(
   },
 );
 ```
+
+> **팁 (Node 20+ · 최신 브라우저)**: `const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])`로 수동 취소와 타임아웃을 하나로 묶어 `fetch`와 `asyncWave`에 같이 넘기면 `onSettled`에서 `controller.abort()`를 따로 호출하지 않아도 됩니다.
 
 ### `AsyncWaveErrorContext`
 

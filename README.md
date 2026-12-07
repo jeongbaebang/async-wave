@@ -24,7 +24,10 @@ import { asyncWave } from 'async-wave';
 const profile = await asyncWave([userId, fetchUser, formatProfile], {
   onBefore: () => setLoading(true),
   onSuccess: (data) => console.log('Loaded:', data),
-  onError: (error) => showErrorToast(error),
+  onError: (error) => {
+    showErrorToast(error);
+    throw error; // re-throw to keep the Promise rejected (returning a value recovers with it)
+  },
   onSettled: () => setLoading(false),
 });
 ```
@@ -95,6 +98,7 @@ try {
     error instanceof Error ? error.message : 'Request could not be completed.',
   );
   reportError({ step, error });
+  throw error;
 } finally {
   setUploading(false);
 }
@@ -116,6 +120,7 @@ const profile = await asyncWave(
           : 'Request could not be completed.',
       );
       reportError({ phase, stepIndex, stepName, error });
+      throw error;
     },
     onSettled: () => setUploading(false),
   },
@@ -254,10 +259,10 @@ An array of an initial value/task and subsequent step callbacks. The input array
 | --- | --- | --- |
 | `onBefore` | `() => void \| Promise<void>` | Runs before `tasks[0]`. Supports sync and async functions. Failure skips the pipeline and `onSuccess`. |
 | `onSuccess` | `(result: T) => void \| Promise<void>` | Runs after the pipeline succeeds. Side-effect hook; its return value does not overwrite the pipeline result. |
-| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | Receives the original error and location context. Returning a value recovers with that value; throwing rejects. |
-| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | Runs once after all hooks finish. Awaited before settling; return value is ignored, and throwing rejects the Promise. |
-| `signal` | `AbortSignal` | Immediately stops the pipeline if already aborted or when `abort()` fires mid-flight, rejecting with `signal.reason` or an `AbortError`. |
-| `timeout` | `number` | Millisecond time limit for the entire run. Rejects with `RangeError` if not a positive finite number, or `TimeoutError` on expiration. |
+| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | Receives the original error and location context. Like `Promise.prototype.catch`, returning any value (including `void`/`undefined`) recovers the Promise and widens the return type to `Promise<T \| E>`; `throw error` to keep it rejected. |
+| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | Runs once after all hooks finish: receives `(data, undefined)` on success, or `(undefined, originalError)` on failure—including when `onError` recovers with a value. Awaited before settling; return value is ignored, and throwing rejects the Promise. |
+| `signal` | `AbortSignal` | Immediately stops the pipeline if already aborted or when `abort()` fires mid-flight, rejecting with `signal.reason` or an `Error` named `'AbortError'`. Check `error instanceof Error && error.name === 'AbortError'` rather than `instanceof DOMException`. |
+| `timeout` | `number` | Millisecond time limit for the entire run. Rejects with `RangeError` if not a positive finite number, or an `Error` with `name === 'TimeoutError'` on expiration (check `error.name === 'TimeoutError'` rather than `instanceof DOMException`). |
 
 ### Cancellation & Timeout Scope
 
@@ -289,6 +294,8 @@ await asyncWave(
   },
 );
 ```
+
+> **Tip (Node 20+ · modern browsers)**: Combine manual cancellation and timeout with `const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` and pass that `signal` to both `fetch` and `asyncWave` to skip the `onSettled` `controller.abort()` boilerplate.
 
 ### `AsyncWaveErrorContext`
 
