@@ -1,12 +1,16 @@
+> **Legacy Documentation (v1.x)**  
+> This document covers `async-wave` v1.x. See the [v2.0 README](../../README.md) for the latest version.
+
 <h1 align="center">
    <b>
-      <img src="assets/async-wave.png" alt="async-wave logo" style="height: 300px; width:300px; border-radius: 50px;"/><br>
+      <img src="../../assets/async-wave.png" alt="async-wave logo" style="height: 300px; width:300px; border-radius: 50px;"/><br>
    </b>
 </h1>
 
 <p align="center">`async-wave` is a safely executed asynchronous function that sequentially executes a chain of callback functions and returns the result. It safely transforms any value into a Promise and passes it as an argument to the asynchronous function. This allows for easy management of asynchronous operations and returning of results. Additionally, `asyncWave` provides intuitive implementation of error handling, success handling, and other logic through callback functions. This enables developers to write safe and efficient asynchronous code.</p>
 
 - [🇰🇷 한국어](./README.md)
+- [📘 v2.0 Latest Docs](../../README.md)
 
 ## Table of Contents
 
