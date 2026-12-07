@@ -10,6 +10,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// vm 컨텍스트나 iframe처럼 다른 realm의 AbortSignal도 허용하려면 instanceof 대신 구조로 판별해야 함
 function isAbortSignalLike(value: unknown): value is AbortSignal {
   return (
     value !== null &&
@@ -18,6 +19,20 @@ function isAbortSignalLike(value: unknown): value is AbortSignal {
     typeof (value as AbortSignal).addEventListener === 'function' &&
     typeof (value as AbortSignal).removeEventListener === 'function'
   );
+}
+
+function pickFunction<T>(value: unknown): T | undefined {
+  if (typeof value !== 'function') {
+    return undefined;
+  }
+  return value as T;
+}
+
+function pickSignal(value: unknown): AbortSignal | undefined {
+  if (!isAbortSignalLike(value)) {
+    return undefined;
+  }
+  return value;
 }
 
 export interface NormalizedOptions<R, E> {
@@ -29,37 +44,25 @@ export interface NormalizedOptions<R, E> {
   rawTimeout?: unknown;
 }
 
+// 잘못된 옵션 객체(null, 배열, 원시값)나 함수가 아닌 훅은 무시하고 유효한 값만 추림
 export function normalizeOptions<R, E>(
   options?: AsyncWaveOptions<R, E>,
 ): NormalizedOptions<R, E> {
-  const safeOptions = isPlainObject(options)
-    ? (options as AsyncWaveOptions<R, E>)
-    : undefined;
+  if (!isPlainObject(options)) {
+    return {};
+  }
 
   return {
-    onBefore:
-      typeof safeOptions?.onBefore === 'function'
-        ? safeOptions.onBefore
-        : undefined,
-    onSuccess:
-      typeof safeOptions?.onSuccess === 'function'
-        ? safeOptions.onSuccess
-        : undefined,
-    onError:
-      typeof safeOptions?.onError === 'function'
-        ? safeOptions.onError
-        : undefined,
-    onSettled:
-      typeof safeOptions?.onSettled === 'function'
-        ? safeOptions.onSettled
-        : undefined,
-    signal: isAbortSignalLike(safeOptions?.signal)
-      ? safeOptions.signal
-      : undefined,
-    rawTimeout: safeOptions?.timeout,
+    onBefore: pickFunction<OnBefore>(options.onBefore),
+    onSuccess: pickFunction<OnSuccess<R>>(options.onSuccess),
+    onError: pickFunction<OnError<E>>(options.onError),
+    onSettled: pickFunction<OnSettled<R>>(options.onSettled),
+    signal: pickSignal(options.signal),
+    rawTimeout: options.timeout,
   };
 }
 
+// timeout이 없으면 제한 없이 실행. 값이 있으면 양의 유한수(ms)만 허용
 export function validateTimeout(rawTimeout: unknown): number | undefined {
   if (rawTimeout === undefined) {
     return undefined;
