@@ -73,6 +73,17 @@ For browser `<script>` usage via CDN:
 </script>
 ```
 
+## AI Coding Agents
+
+`async-wave` ships dedicated references so coding agents (Claude Code, Cursor, Codex, etc.) follow the v2 API instead of legacy v1 patterns:
+
+- **Agent Skill** ([`skills/async-wave/SKILL.md`](./skills/async-wave/SKILL.md)): Installs v2 usage guardrails, pitfall checks, and v1-to-v2 migration rules.
+  ```bash
+  npx skills add jeongbaebang/async-wave
+  ```
+- **`llms.txt`**: Concise v2 summary and doc index available locally at `node_modules/async-wave/llms.txt` or via [GitHub Raw](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/llms.txt).
+- **Context7**: Configured via [`context7.json`](./context7.json) to index v2 documentation only (excluding `docs/v1/`).
+
 ## Practical Guides
 
 ### 1. Profile Image Upload: Step Diagnostics & Hook Separation (Before / After)
