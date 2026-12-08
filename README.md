@@ -1,11 +1,11 @@
 <div align="center">
   <img src="assets/async-wave.png" alt="async-wave logo" width="160" height="160" style="border-radius: 32px;" />
   <h1>async-wave</h1>
-  <p>Run an initial value and sequential callbacks as a single <code>Promise</code> pipeline with lifecycle hooks (<code>onBefore</code>, <code>onSuccess</code>, <code>onError</code>, <code>onSettled</code>), cancellation, and timeouts.</p>
+  <p>Run an initial value and sequential callbacks as a single native <code>Promise</code> pipeline with synchronous <code>onBefore</code> entry, <code>onSuccess</code>, <code>onError</code>, <code>onAbort</code>, <code>onSettled</code>, <code>AbortSignal</code>, and timeouts.</p>
 
   <p>
     <a href="https://www.npmjs.com/package/async-wave"><img src="https://img.shields.io/npm/v/async-wave.svg" alt="npm version" /></a>
-    <img src="https://img.shields.io/badge/gzip-~1.3_kB-blue.svg" alt="gzip size ~1.3 kB" />
+    <img src="https://img.shields.io/badge/gzip-~1.6_kB-blue.svg" alt="gzip size ~1.6 kB" />
     <img src="https://img.shields.io/badge/dependencies-0-brightgreen.svg" alt="zero dependencies" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey.svg" alt="MIT license" /></a>
   </p>
@@ -16,54 +16,18 @@
   </p>
 </div>
 
-## Quick Start
-
-```ts
-import { asyncWave } from 'async-wave';
-
-const profile = await asyncWave([userId, fetchUser, formatProfile], {
-  onBefore: () => setLoading(true),
-  onSuccess: (data) => console.log('Loaded:', data),
-  onError: (error) => {
-    showErrorToast(error);
-    throw error; // re-throw to keep the Promise rejected (returning a value recovers with it)
-  },
-  onSettled: () => setLoading(false),
-});
-```
-
-## Why `async-wave`?
-
-- **Zero-dependency**: No runtime dependencies, keeping the UMD gzip footprint around `~1.3 kB`.
-- **Universal packaging**: Ships ESM, CJS, UMD, and `.d.mts`/`.d.cts` types targeting `ES2020`.
-- **Step-by-step type inference**: Passes each callback's return type directly into the next step.
-- **Production controls built in**: Supports `AbortSignal`, `timeout`, and failure diagnostics (`phase`, `stepIndex`, `stepName`).
-
-## When to Use / When Not to Use
-
-- **Use `async-wave` when**:
-  - You have a linear multi-step async flow (`A → B → C`) that shares loading, error, fallback, or cleanup hooks.
-  - You want built-in `AbortSignal` cancellation, an overall `timeout`, and `stepIndex`/`stepName` error context in one zero-dependency helper.
-- **Do not use `async-wave` when**:
-  - Steps need complex `if`/`for` branching or later steps reference multiple earlier intermediate values — plain `async/await` with `try/catch/finally` is clearer.
-  - You need caching, request deduplication, or retries — use **TanStack Query**, **ky**, or **p-retry** (or wrap `asyncWave` inside `mutationFn`).
-
 ## Install
 
 Requires `Node.js >= 18`.
 
 ```bash
-# pnpm
 pnpm add async-wave
-
-# npm
-npm install async-wave
-
-# yarn
-yarn add async-wave
+# or npm install async-wave
+# or yarn add async-wave
 ```
 
-For browser `<script>` usage via CDN:
+<details>
+<summary>Browser CDN (&lt;script&gt; UMD bundle)</summary>
 
 ```html
 <script src="https://unpkg.com/async-wave@2/dist/index.umd.js"></script>
@@ -73,22 +37,72 @@ For browser `<script>` usage via CDN:
 </script>
 ```
 
-## AI Coding Agents
+</details>
 
-`async-wave` ships dedicated references so coding agents (Claude Code, Cursor, Codex, etc.) follow the v2 API instead of legacy v1 patterns:
+## Quick Start
 
-- **Agent Skill** ([`skills/async-wave/SKILL.md`](./skills/async-wave/SKILL.md)): Installs v2 usage guardrails, pitfall checks, and v1-to-v2 migration rules.
-  ```bash
-  npx skills add jeongbaebang/async-wave
-  ```
-- **`llms.txt`**: Concise v2 summary and doc index available locally at `node_modules/async-wave/llms.txt` or via [GitHub Raw](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/llms.txt).
-- **Context7**: Configured via [`context7.json`](./context7.json) to index v2 documentation only (excluding `docs/v1/`).
+```ts
+import { asyncWave } from 'async-wave';
 
-## Practical Guides
+const controller = new AbortController();
 
-### 1. Profile Image Upload: Step Diagnostics & Hook Separation (Before / After)
+const profile = await asyncWave([userId, fetchUser, formatProfile], {
+  signal: controller.signal,
+  timeout: 5000,
+  onBefore: () => setLoading(true),
+  onSuccess: (data) => console.log('Loaded:', data),
+  onError: (error, { phase, stepIndex, stepName }) => {
+    reportError({ phase, stepIndex, stepName, error });
+    throw error; // re-throw to keep rejected; returning a value recovers with it
+  },
+  onAbort: () => {}, // absorbs signal cancellation as undefined without hitting onError
+  onSettled: (_data, error) => {
+    if (error) controller.abort();
+    setLoading(false);
+  },
+});
+```
 
-To report which step failed inside a `try/catch` block, you typically maintain a `let step` variable and update it before every `await`. `asyncWave` provides `stepIndex` and `stepName` automatically, removing manual tracking while separating pipeline steps from UI and logging hooks.
+## Why `async-wave`?
+
+- **Zero-dependency**: No runtime dependencies; `~1.6 kB` UMD gzipped.
+- **Universal packaging**: Ships ESM, CJS, UMD, and `.d.mts`/`.d.cts` declarations targeting `ES2020`.
+- **Automatic step inference**: Infers return-to-parameter types across up to 10 tuple steps (with explicit generic fallback for dynamic arrays).
+- **Predictable lifecycle & cancellation**: Synchronous `onBefore` entry preserves UI event batching, `onAbort` separates intentional cancellation from errors, and `onError` provides `{ phase, stepIndex, stepName }`.
+
+## When to Use / When Not to Use
+
+- **Use `async-wave` when**:
+  - You have a linear multi-step async flow (`A → B → C`) that shares loading, telemetry, fallback recovery, or cleanup hooks.
+  - You want `AbortSignal` cancellation (`onAbort`), an overall `timeout`, and `{ phase, stepIndex, stepName }` failure diagnostics in one zero-dependency helper.
+- **Do not use `async-wave` when**:
+  - Steps need complex `if`/`for` branching or later steps cross-reference multiple earlier intermediate values — plain `async/await` with `try/catch/finally` is clearer.
+  - Caching, request deduplication, or retries are the primary concern — use **TanStack Query**, **ky**, or **p-retry** (or call `asyncWave` inside `mutationFn`).
+
+## Execution Model & Routing
+
+`asyncWave` runs in two stages so UI triggers stay synchronous while downstream execution never resolves synchronously (no Zalgo):
+
+```text
+asyncWave(tasks, options)
+  ├─ Sync (caller turn): validate tasks/timeout → check signal.aborted → register timeout/signal → onBefore()
+  └─ Async (microtask+): await onBefore → tasks[0] → tasks[1..n] → onSuccess  ─┐
+                                              └─ throw / timeout / abort ──────┼→ onSettled → settle Promise
+```
+
+Errors and cancellations are routed by **cause**, not by checking `error.name === 'AbortError'` strings:
+
+| Cause | `onAbort` provided | `onAbort` omitted (v2.0 compatible) | Passed to `onSettled` |
+| --- | --- | --- | --- |
+| `options.signal` aborted (any `reason`) | `onAbort(reason, ctx)` → resolves `undefined` *(or rejects if re-thrown)* | Falls back to `onError(reason, ctx)` *(or rejects if omitted)* | `(undefined, reason)` |
+| `timeout` expired (`TimeoutError`) | `onError(err, ctx)` *(never `onAbort`)* | `onError(err, ctx)` *(or rejects if omitted)* | `(undefined, timeoutError)` |
+| Thrown / rejected error in hook or step | `onError(err, ctx)` | `onError(err, ctx)` *(or rejects if omitted)* | `(undefined, originalError)` |
+
+## Recipes
+
+### 1. Multi-Step Upload: Step Diagnostics Without Manual Tracking (Before / After)
+
+To log which step failed inside `try/catch`, you usually mutate a `let step` variable before every `await`. `asyncWave` captures `stepIndex` and `stepName` automatically and separates business steps from UI and telemetry hooks.
 
 ```ts
 // Before: manual step tracking mixed with loading cleanup
@@ -116,7 +130,7 @@ try {
 ```
 
 ```ts
-// After: pipeline array separated from lifecycle hooks without manual tracking
+// After: pure step array separated from lifecycle hooks
 import { asyncWave } from 'async-wave';
 
 const profile = await asyncWave(
@@ -138,21 +152,32 @@ const profile = await asyncWave(
 );
 ```
 
-### 2. React: Cancel Stale Requests on Unmount or Re-fetch (`signal` · `timeout`)
+### 2. React Search & Tab Switching: Supersede Stale Requests (`signal` · `onAbort` · `timeout`)
 
-When search inputs change quickly or a component unmounts, slower responses from earlier requests can overwrite fresh state. Connecting `useEffect` cleanup (`controller.abort()`) to `signal` and `timeout` stops downstream steps and state updates immediately.
+When typing quickly or switching tabs, abort the previous `AbortController` before starting the next run. Because `onBefore` runs synchronously, `onAbort` absorbs superseded runs, and `onSuccess` re-checks cancellation right before firing, stale runs cannot overwrite results or emit unhandled rejections.
 
 ```tsx
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { asyncWave } from 'async-wave';
 
-function UserSearchResult({ query }: { query: string }) {
+function UserSearch() {
   const [items, setItems] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
+  const controllerRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    if (!query) return;
+  useEffect(() => () => controllerRef.current?.abort(), []);
+
+  function handleSearch(query: string) {
+    controllerRef.current?.abort();
+    if (!query) {
+      controllerRef.current = null;
+      setItems([]);
+      setLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
+    controllerRef.current = controller;
 
     void asyncWave(
       [
@@ -169,25 +194,27 @@ function UserSearchResult({ query }: { query: string }) {
         onBefore: () => setLoading(true),
         onSuccess: (activeUsers) => setItems(activeUsers),
         onError: (error, { phase, stepIndex, stepName }) => {
-          if (error instanceof Error && error.name === 'AbortError') return;
           reportError({ phase, stepIndex, stepName, error });
+          setItems([]);
         },
-        onSettled: () => {
-          if (!controller.signal.aborted) setLoading(false);
+        onAbort: () => {},
+        onSettled: (_data, error) => {
+          if (error) controller.abort();
+          if (controllerRef.current !== controller) return;
+          controllerRef.current = null;
+          setLoading(false);
         },
       },
     );
+  }
 
-    return () => controller.abort();
-  }, [query]);
-
-  return loading ? <Spinner /> : <UserList items={items} />;
+  return <SearchUI loading={loading} items={items} onChange={handleSearch} />;
 }
 ```
 
-### 3. TanStack Query: Clear Separation with `useMutation`
+### 3. TanStack Query: Compose Inside `useMutation`
 
-`useMutation` already manages pending state, cache invalidation, and UI callbacks, so there is no need to duplicate `onSuccess` or `onSettled` inside `asyncWave`. Use `asyncWave` inside `mutationFn` for step sequencing, `timeout`, and step-level telemetry, then re-throw so `useMutation` handles the rest.
+`useMutation` already handles pending state, cache invalidation, and UI notifications. Keep `asyncWave` focused on step sequencing, `timeout`, and `{ phase, stepIndex, stepName }` telemetry inside `mutationFn`, then re-throw so `useMutation` handles the rest.
 
 ```ts
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -213,17 +240,15 @@ function useUpdateAvatarMutation() {
       toast.success('Profile photo updated.');
     },
     onError: (error) => {
-      toast.error(
-        error instanceof Error ? error.message : 'Upload failed.',
-      );
+      toast.error(error instanceof Error ? error.message : 'Upload failed.');
     },
   });
 }
 ```
 
-### 4. Remote Config & Feature Flags: Safe Fallback Recovery
+### 4. Remote Config & Feature Flags: Timeout Fallback Recovery
 
-When non-critical endpoints fail or stall, combine `timeout` with an `onError` recovery value so rendering proceeds with defaults. TypeScript includes the fallback type in the return union automatically.
+Combine `timeout` with an `onError` return value when non-critical config fetches must degrade safely instead of failing page initialization. TypeScript adds the fallback type to the returned union automatically.
 
 ```ts
 import { asyncWave } from 'async-wave';
@@ -245,8 +270,7 @@ const config = await asyncWave(
     },
   },
 );
-
-// Inferred type of config: { theme: string; featureFlag: boolean } | typeof DEFAULT_CONFIG
+// Inferred type: { theme: string; featureFlag: boolean } | typeof DEFAULT_CONFIG
 ```
 
 ## API Reference
@@ -257,10 +281,10 @@ asyncWave(tasks, options?)
 
 ### `tasks`
 
-An array of an initial value/task and subsequent step callbacks. The input array is never mutated.
+An array of an initial value/task followed by step callbacks. The input array is never mutated.
 
 - **`tasks[0]`**: Any value, `Promise`, thenable, sync function, or `async` function. Functions are invoked and awaited.
-- **`tasks[1..]`**: Must be functions. Non-function steps reject with a `TypeError`.
+- **`tasks[1..]`**: Must be functions. Non-function steps reject with `TypeError`.
 - **Empty array (`[]`)**: Resolves to `undefined` while running `onBefore`, `onSuccess(undefined)`, and `onSettled(undefined, undefined)`.
 - **Dynamic arrays / >10 steps**: Tuple overloads infer up to 10 steps automatically; pass an explicit generic (`asyncWave<ResultType>(tasks)`) for dynamic or longer arrays.
 
@@ -268,45 +292,25 @@ An array of an initial value/task and subsequent step callbacks. The input array
 
 | Option | Signature | Behavior |
 | --- | --- | --- |
-| `onBefore` | `() => void \| Promise<void>` | Runs before `tasks[0]`. Supports sync and async functions. Failure skips the pipeline and `onSuccess`. |
-| `onSuccess` | `(result: T) => void \| Promise<void>` | Runs after the pipeline succeeds. Side-effect hook; its return value does not overwrite the pipeline result. |
-| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | Receives the original error and location context. Like `Promise.prototype.catch`, returning any value (including `void`/`undefined`) recovers the Promise and widens the return type to `Promise<T \| E>`; `throw error` to keep it rejected. |
-| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | Runs once after all hooks finish: receives `(data, undefined)` on success, or `(undefined, originalError)` on failure—including when `onError` recovers with a value. Awaited before settling; return value is ignored, and throwing rejects the Promise. |
-| `signal` | `AbortSignal` | Immediately stops the pipeline if already aborted or when `abort()` fires mid-flight, rejecting with `signal.reason` or an `Error` named `'AbortError'`. Check `error instanceof Error && error.name === 'AbortError'` rather than `instanceof DOMException`. |
-| `timeout` | `number` | Millisecond time limit for the entire run. Rejects with `RangeError` if not a positive finite number, or an `Error` with `name === 'TimeoutError'` on expiration (check `error.name === 'TimeoutError'` rather than `instanceof DOMException`). |
+| `onBefore` | `() => void \| Promise<void>` | Runs synchronously on call, before `tasks[0]` (and before the microtask yield). If it returns a Promise/thenable, `tasks[0]` waits for it. Failure skips the pipeline and `onSuccess`. |
+| `onSuccess` | `(result: T) => void \| Promise<void>` | Runs after the pipeline succeeds (skipped if aborted before invocation). Side-effect hook; its return value does not overwrite the pipeline result. |
+| `onError` | `(error: unknown, context: AsyncWaveErrorContext) => E \| Promise<E>` | Receives non-abort errors (including `TimeoutError`) and location context. Returning any value (including `void`/`undefined`) recovers the Promise and widens the return type to `Promise<T \| E>`; `throw error` to keep rejected. |
+| `onAbort` | `(reason: unknown, context: AsyncWaveErrorContext) => void \| Promise<void>` | Runs instead of `onError` when `signal` aborts (never on `timeout`). Normal completion absorbs cancellation with `undefined` and widens the return type with `\| undefined`; `throw reason` to keep rejected. When omitted, aborts fall back to `onError`. |
+| `onSettled` | `(data: T \| undefined, error: unknown) => void \| Promise<void>` | Runs once after all hooks finish: receives `(data, undefined)` on success, or `(undefined, originalReasonOrError)` on failure, abort, or recovery. Awaited before settling; return value is ignored, and throwing rejects the Promise. |
+| `signal` | `AbortSignal` | Immediately stops execution if already aborted or when `abort()` fires mid-flight, using `signal.reason` or an `Error` named `'AbortError'`. |
+| `timeout` | `number` | Millisecond time limit for the entire run (including `onBefore`). Rejects with `RangeError` if not a positive finite number, or routes an `Error` with `name === 'TimeoutError'` to `onError`. |
 
-### Cancellation & Timeout Scope
+### Cancellation & Socket Cleanup Scope
 
-`asyncWave`'s `signal` and `timeout` only stop the **pipeline flow**. To cancel an in-flight `fetch` socket as well, pass a `signal` directly to `fetch` (callbacks only receive the previous step's result so 1-arg functions like `parseInt` stay safe).
+`asyncWave`'s `signal` and `timeout` cancel **pipeline control flow**. To close an in-flight `fetch` socket as well, pass a `signal` directly to `fetch` (step callbacks only receive the previous step's return value so 1-argument functions like `Number.parseInt` stay safe).
 
 | Goal | What to pass |
 | --- | --- |
 | Stop the pipeline only | Pass `signal` or `timeout` to `asyncWave` options |
 | Abort `fetch` on timeout too | Pass `AbortSignal.timeout(ms)` to `fetch` and `timeout` to `asyncWave` |
-| Abort both on manual `abort()` | Share one `AbortController` `signal` with both *(call `controller.abort()` on error in `onSettled` if combined with `timeout`)* |
+| Abort both on manual `abort()` or `timeout` | Share one `AbortController` `signal` with both and call `if (error) controller.abort()` in `onSettled` |
 
-```ts
-// 1) Abort the fetch socket on timeout as well
-await asyncWave(
-  [() => fetch('/api/report', { signal: AbortSignal.timeout(5000) }), parseJson],
-  { timeout: 5000 },
-);
-
-// 2) Abort both the fetch socket and pipeline on manual cancel or timeout
-const controller = new AbortController();
-await asyncWave(
-  [() => fetch('/api/report', { signal: controller.signal }), parseJson],
-  {
-    signal: controller.signal,
-    timeout: 5000,
-    onSettled: (_data, error) => {
-      if (error) controller.abort();
-    },
-  },
-);
-```
-
-> **Tip (Node 20+ · modern browsers)**: Combine manual cancellation and timeout with `const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` and pass that `signal` to both `fetch` and `asyncWave` to skip the `onSettled` `controller.abort()` boilerplate.
+> **Tip (Node 20+ · modern browsers)**: You can also combine `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` and pass that signal to both `fetch` and `asyncWave` to avoid calling `controller.abort()` inside `onSettled`.
 
 ### `AsyncWaveErrorContext`
 
@@ -322,31 +326,49 @@ interface AsyncWaveErrorContext {
 }
 ```
 
-> **Note**: Production minifiers can shorten function names. Pair `stepName` with `stepIndex` or source maps when identifying failed steps in production telemetry.
+### Common Pitfalls
 
-### Return Value
+1. **`onError` and `onAbort` absorb rejections by default**: Returning normally (even `undefined`) from `onError` or `onAbort` resolves the Promise instead of rejecting. Re-throw inside the hook when you only want logging or side effects.
+2. **Do not reference `const p = asyncWave(...)` inside `onBefore`**: Because `onBefore` enters synchronously, the returned binding `p` is still in the temporal dead zone (TDZ). Referencing `p` inside `onSuccess`, `onError`, `onAbort`, and `onSettled` works normally because those run asynchronously.
+3. **Keep `onSettled` cleanup idempotent**: `onSettled` runs once per call even when `onBefore` is skipped (such as a pre-aborted `signal` or invalid `timeout`). Write `setLoading(false)` rather than decrementing a counter assuming `onBefore` always ran.
+4. **Always pass `signal` to `fetch()` if sockets must close**: Without a `signal` on `fetch()`, `asyncWave` stops advancing steps on cancel/timeout while the underlying HTTP request keeps running in the background.
 
-Always returns a native `Promise` that settles asynchronously even when all inputs and hooks are synchronous.
+## AI Coding Agents
 
-- **Success**: Resolves with the final pipeline value (`onSuccess` and `onSettled` do not overwrite it).
-- **Recovered via `onError`**: Resolves with the value returned by `onError`.
-- **Unhandled, re-thrown, or `onSettled` error**: Rejects with that error.
+`async-wave` ships dedicated references so coding agents (Claude Code, Cursor, Codex, etc.) use the current `v2.1` API instead of legacy v1 patterns:
 
-## Migrating from v1 to v2.0
+- **Agent Skill** ([`skills/async-wave/SKILL.md`](./skills/async-wave/SKILL.md)):
+  ```bash
+  npx skills add jeongbaebang/async-wave
+  ```
+- **`llms.txt`**: Concise v2.1 summary and doc index at `node_modules/async-wave/llms.txt` or [GitHub Raw](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/llms.txt).
+- **Context7**: Configured via [`context7.json`](./context7.json) to exclude `docs/v1/`.
+
+## What's New in v2.1 & Migrating from v1
+
+- **New in `v2.1.0`**:
+  - **`onBefore` synchronous entry**: Runs in the caller's synchronous turn so React event batching and same-tick re-entrancy guards work directly inside `onBefore`, while `tasks[0]` and error/abort/settled hooks still execute asynchronously.
+  - **`onAbort` hook**: Separates `signal` cancellations (with any custom `abort(reason)`) from `timeout` and runtime errors (`onError`), absorbing normal returns as `undefined`. Omitting `onAbort` preserves v2.0 `onError` fallback behavior.
+  - **`onSuccess` cancellation guard**: Re-checks cancellation right before invoking `onSuccess` so late aborts between the final step and `onSuccess` never trigger `onSuccess`.
+
+<details>
+<summary>v1.x → v2.x Migration Table (Legacy v1 Docs)</summary>
 
 See [Legacy v1.x Docs](./docs/v1/README-US.md) for v1 documentation.
 
-| Area | v1.x | v2.0.0 |
+| Area | v1.x | v2.x |
 | --- | --- | --- |
 | **Error propagation** | Wrapped in `PromiseCircularityError` | Original error preserved (`PromiseCircularityError` removed); `onError(error, context)` added |
 | **`onSuccess` return** | Overwrote final result (`void` resolved to `undefined`) | Side-effect hook; preserves final pipeline value |
-| **`onBefore`** | Required `async` function | Accepts both sync and async functions |
+| **`onBefore`** | Required `async` function | Accepts sync and async functions; enters synchronously in `v2.1` |
 | **`onSettled`** | No args; did not await async completion | Receives `(data, error)`; awaited before settling |
-| **Cancel & timeout** | Not supported | Added `signal?: AbortSignal` and `timeout?: number` |
+| **Cancel & timeout** | Not supported | Added `signal`, `timeout`, and `onAbort` (`v2.1`) |
 | **Non-function steps** | Silently ignored | Rejects with `TypeError` |
 | **Deep cloning** | Ran `lodash.clonedeep` on inputs/results | Removed (preserves class instances, `Map`/`Set`, circular references) |
 | **Dependencies** | `lodash.*` (5 packages) + `is-promise` | **Zero-dependency** |
 | **CDN path** | `dist/bundle.js` | `dist/index.umd.js` (global `asyncWave`) |
+
+</details>
 
 ## License
 

@@ -3,6 +3,7 @@ export type {
   AsyncWaveErrorPhase,
   AsyncWaveOptions,
   DynamicTaskList,
+  OnAbort,
   OnBefore,
   OnError,
   OnSettled,

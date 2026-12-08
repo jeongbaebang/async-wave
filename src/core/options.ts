@@ -1,5 +1,6 @@
 import type {
   AsyncWaveOptions,
+  OnAbort,
   OnBefore,
   OnError,
   OnSettled,
@@ -39,6 +40,7 @@ export interface NormalizedOptions<R, E> {
   onBefore?: OnBefore;
   onSuccess?: OnSuccess<R>;
   onError?: OnError<E>;
+  onAbort?: OnAbort;
   onSettled?: OnSettled<R>;
   signal?: AbortSignal;
   rawTimeout?: unknown;
@@ -46,7 +48,7 @@ export interface NormalizedOptions<R, E> {
 
 // 잘못된 옵션 객체(null, 배열, 원시값)나 함수가 아닌 훅은 무시하고 유효한 값만 추림
 export function normalizeOptions<R, E>(
-  options?: AsyncWaveOptions<R, E>,
+  options?: AsyncWaveOptions<R, E, void | Promise<void>>,
 ): NormalizedOptions<R, E> {
   if (!isPlainObject(options)) {
     return {};
@@ -56,6 +58,7 @@ export function normalizeOptions<R, E>(
     onBefore: pickFunction<OnBefore>(options.onBefore),
     onSuccess: pickFunction<OnSuccess<R>>(options.onSuccess),
     onError: pickFunction<OnError<E>>(options.onError),
+    onAbort: pickFunction<OnAbort>(options.onAbort),
     onSettled: pickFunction<OnSettled<R>>(options.onSettled),
     signal: pickSignal(options.signal),
     rawTimeout: options.timeout,
