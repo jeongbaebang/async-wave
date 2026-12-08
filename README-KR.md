@@ -73,6 +73,17 @@ yarn add async-wave
 </script>
 ```
 
+## AI 코딩 에이전트 지원
+
+Claude Code, Cursor, Codex 같은 코딩 에이전트가 v2 API와 주의사항을 바로 참조하도록 전용 문서를 함께 제공합니다.
+
+- **Agent Skill** ([`skills/async-wave/SKILL.md`](./skills/async-wave/SKILL.md)): 에이전트에 스킬을 설치하면 v2 사용 기준과 자주 틀리는 동작, v1→v2 변경 사항을 작업 지침으로 불러옵니다.
+  ```bash
+  npx skills add jeongbaebang/async-wave
+  ```
+- **`llms.txt`**: 설치된 패키지의 `node_modules/async-wave/llms.txt`나 [GitHub `llms.txt`](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/llms.txt)에서 v2 요약과 핵심 링크를 한 번에 읽습니다.
+- **Context7**: 루트의 [`context7.json`](./context7.json)에서 `docs/v1/`을 제외해 두어 Context7 조회 시 v2 문서만 반환합니다.
+
 ## 실무 가이드
 
 ### 1. 프로필 이미지 업로드: 실패 지점 추적과 로딩 상태 분리 (Before / After)

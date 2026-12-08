@@ -1,0 +1,23 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "async-wave",
+  "description": "Zero-dependency TypeScript/JavaScript sequential Promise pipeline with lifecycle hooks (onBefore, onSuccess, onError, onSettled), AbortSignal cancellation, timeout, and step diagnostics.",
+  "excludeFolders": [
+    "docs/v1",
+    "src",
+    "dist",
+    "coverage",
+    "assets",
+    ".github",
+    "skills"
+  ],
+  "excludeFiles": ["README-KR.md", "LICENSE", "llms.txt"],
+  "rules": [
+    "Use async-wave v2 API: import { asyncWave } from 'async-wave'. Do not reference v1's removed PromiseCircularityError or dist/bundle.js CDN path.",
+    "Returning any value (including undefined/void) from onError recovers the Promise and widens the return type; re-throw error inside onError to keep the Promise rejected.",
+    "onSuccess is a side-effect hook whose return value does not overwrite the pipeline result; onBefore supports both sync and async functions.",
+    "Check error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError') instead of instanceof DOMException.",
+    "asyncWave's signal and timeout only stop the pipeline flow; pass an AbortSignal directly to fetch() or inner operations to abort in-flight network requests.",
+    "Avoid asyncWave for complex if/for branching, referencing multiple earlier step values, or caching/retries; use plain async/await or TanStack Query / p-retry instead."
+  ]
+}
