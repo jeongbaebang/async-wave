@@ -16,8 +16,12 @@ export function getAbortReason(signal: AbortSignal): unknown {
   return createNamedError('The operation was aborted.', 'AbortError');
 }
 
+type CancellationSource = 'abort' | 'timeout';
+
 export interface CancellationController {
   race<T>(value: T | PromiseLike<T>): Promise<T>;
+  throwIfAborted(): void;
+  getSignalAbort(): { reason: unknown } | undefined;
   cleanup(): void;
 }
 
@@ -30,11 +34,14 @@ export function createCancellation(
   if (!signal && timeout === undefined) {
     return {
       race: <T>(value: T | PromiseLike<T>) => Promise.resolve(value),
+      throwIfAborted: () => {},
+      getSignalAbort: () => undefined,
       cleanup: () => {},
     };
   }
 
   let aborted = false;
+  let cancelSource: CancellationSource | undefined;
   let abortReason: unknown;
   let cancelReject: ((reason?: unknown) => void) | undefined;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -47,18 +54,19 @@ export function createCancellation(
   cancelPromise.catch(() => {});
 
   // abort와 timeout이 겹쳐도 먼저 들어온 취소 사유 하나만 유지
-  const triggerCancel = (reason: unknown) => {
+  const triggerCancel = (reason: unknown, source: CancellationSource) => {
     if (aborted) {
       return;
     }
     aborted = true;
+    cancelSource = source;
     abortReason = reason;
     cancelReject?.(reason);
   };
 
   if (signal) {
     onAbortListener = () => {
-      triggerCancel(getAbortReason(signal));
+      triggerCancel(getAbortReason(signal), 'abort');
     };
     signal.addEventListener('abort', onAbortListener, { once: true });
   }
@@ -70,6 +78,7 @@ export function createCancellation(
           `asyncWave timed out after ${timeout}ms.`,
           'TimeoutError',
         ),
+        'timeout',
       );
     }, timeout);
   }
@@ -91,6 +100,13 @@ export function createCancellation(
       }
       return resolved;
     },
+    throwIfAborted() {
+      if (aborted) {
+        throw abortReason;
+      }
+    },
+    getSignalAbort: () =>
+      cancelSource === 'abort' ? { reason: abortReason } : undefined,
     cleanup() {
       if (timeoutId !== undefined) {
         clearTimeout(timeoutId);

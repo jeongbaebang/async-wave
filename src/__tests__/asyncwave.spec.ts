@@ -287,7 +287,7 @@ describe('asyncWave', () => {
       ]);
     });
 
-    test('모든 단계가 동기 함수여도 현재 콜스택이 끝난 뒤 비동기로 실행한다', async () => {
+    test('onBefore는 동기 진입하고 본 파이프라인과 후속 훅은 현재 콜스택이 끝난 뒤 비동기로 실행한다', async () => {
       const order: string[] = [];
       const step = vi.fn((n: number) => {
         order.push('step');
@@ -303,12 +303,12 @@ describe('asyncWave', () => {
       });
       order.push('after-call');
 
-      expect(onBefore).not.toHaveBeenCalled();
+      expect(onBefore).toHaveBeenCalledTimes(1);
       expect(step).not.toHaveBeenCalled();
 
       const result = await promise;
       expect(result).toBe(2);
-      expect(order).toEqual(['after-call', 'before', 'step', 'then']);
+      expect(order).toEqual(['before', 'after-call', 'step', 'then']);
     });
 
     test('같은 배열과 옵션을 공유해 동시에 실행해도 서로 상태를 침범하지 않는다', async () => {
@@ -1278,6 +1278,668 @@ describe('asyncWave', () => {
       await expect(timedOutFirst).rejects.toMatchObject({
         name: 'TimeoutError',
       });
+    });
+  });
+
+  describe('v2.1.0 확장 제어 (onBefore 동기 진입, onSuccess 재검사, onAbort)', () => {
+    test('마지막 단계가 완료 직전 마이크로태스크에서 abort를 호출하면 onSuccess를 건너뛰고 onAbort를 실행한다', async () => {
+      const controller = new AbortController();
+      const onSuccess = vi.fn();
+      const onError = vi.fn();
+      const onAbort = vi.fn();
+      const onSettled = vi.fn();
+
+      const result = await asyncWave(
+        [
+          () => {
+            Promise.resolve()
+              .then(() => Promise.resolve())
+              .then(() => controller.abort('late-abort'));
+            return 'ok';
+          },
+        ],
+        {
+          signal: controller.signal,
+          onSuccess,
+          onError,
+          onAbort,
+          onSettled,
+        },
+      );
+
+      expect(result).toBeUndefined();
+      expect(onSuccess).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledTimes(1);
+      expect(onAbort).toHaveBeenCalledWith('late-abort', {
+        phase: 'pipeline',
+        stepIndex: 0,
+      });
+      expect(onSettled).toHaveBeenCalledWith(undefined, 'late-abort');
+    });
+
+    test('빈 배열 파이프라인도 호출 직후 동기 abort 시 onSuccess를 호출하지 않고 onAbort를 실행한다', async () => {
+      const controller = new AbortController();
+      const onSuccess = vi.fn();
+      const onError = vi.fn();
+      const onAbort = vi.fn();
+      const onSettled = vi.fn();
+
+      const promise = asyncWave([], {
+        signal: controller.signal,
+        onSuccess,
+        onError,
+        onAbort,
+        onSettled,
+      });
+      controller.abort('empty-abort');
+
+      await expect(promise).resolves.toBeUndefined();
+      expect(onSuccess).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledWith('empty-abort', { phase: 'before' });
+      expect(onSettled).toHaveBeenCalledWith(undefined, 'empty-abort');
+    });
+
+    test('같은 틱 중복 호출 시 onBefore의 재진입 가드가 두 번째 실행을 차단한다', async () => {
+      let busy = false;
+      const step = vi.fn(() => 'done');
+
+      const trigger = () => {
+        if (busy) return undefined;
+        return asyncWave([step], {
+          onBefore: () => {
+            busy = true;
+          },
+          onSettled: () => {
+            busy = false;
+          },
+        });
+      };
+
+      const p1 = trigger();
+      const p2 = trigger();
+
+      expect(p1).toBeInstanceOf(Promise);
+      expect(p2).toBeUndefined();
+      await expect(p1).resolves.toBe('done');
+      expect(step).toHaveBeenCalledTimes(1);
+    });
+
+    test('이벤트 핸들러 내 동기 상태 변경과 onBefore가 같은 동기 턴에서 실행된다', async () => {
+      const log: string[] = [];
+
+      const handleClick = () => {
+        log.push('handler:start');
+        const p = asyncWave([() => log.push('pipeline')], {
+          onBefore: () => {
+            log.push('onBefore');
+          },
+        });
+        log.push('handler:end');
+        return p;
+      };
+
+      const promise = handleClick();
+      expect(log).toEqual(['handler:start', 'onBefore', 'handler:end']);
+      await promise;
+      expect(log).toEqual([
+        'handler:start',
+        'onBefore',
+        'handler:end',
+        'pipeline',
+      ]);
+    });
+
+    test('onBefore가 boolean 같은 truthy 원시값을 반환해도 불필요한 Promise 래핑 없이 실행된다', async () => {
+      let flag = false;
+      const order: string[] = [];
+
+      const p = asyncWave(
+        [
+          () => {
+            order.push('step0');
+            return 1;
+          },
+        ],
+        {
+          onBefore: (() => (flag = true)) as unknown as () => void,
+        },
+      );
+
+      Promise.resolve().then(() => {
+        order.push('microtask1');
+      });
+
+      expect(flag).toBe(true);
+      await p;
+      expect(order).toEqual(['step0', 'microtask1']);
+    });
+
+    test('비동기 onBefore가 즉시 거부된 Promise를 반환해도 unhandledRejection이 발생하지 않는다', async () => {
+      const unhandledHandler = vi.fn();
+      process.on('unhandledRejection', unhandledHandler);
+
+      try {
+        const boom = new Error('immediate reject');
+        const onError = vi.fn(() => 'recovered');
+
+        await expect(
+          asyncWave([10], {
+            onBefore: () => Promise.reject(boom),
+            onError,
+          }),
+        ).resolves.toBe('recovered');
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(onError).toHaveBeenCalledWith(boom, { phase: 'before' });
+        expect(unhandledHandler).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandledHandler);
+      }
+    });
+
+    test('onBefore가 동기 예외를 던지면 signal 리스너와 timeout 타이머를 즉시 정리하고 onError/onSettled는 비동기로 실행한다', async () => {
+      const controller = new AbortController();
+      const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+      const events: string[] = [];
+      const syncErr = new Error('before boom');
+
+      const promise = asyncWave([10], {
+        signal: controller.signal,
+        timeout: 500,
+        onBefore: () => {
+          throw syncErr;
+        },
+        onError: (err, ctx) => {
+          events.push(`onError:${ctx.phase}:${(err as Error).message}`);
+          return 'fallback';
+        },
+        onSettled: () => {
+          events.push('onSettled');
+        },
+      });
+      events.push('after-call');
+
+      expect(addSpy).toHaveBeenCalledTimes(1);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['after-call']);
+
+      await expect(promise).resolves.toBe('fallback');
+      expect(events).toEqual([
+        'after-call',
+        'onError:before:before boom',
+        'onSettled',
+      ]);
+    });
+
+    test('const p = asyncWave(...); activeRef.current = p 토큰 패턴이 onSuccess/onAbort/onSettled에서 동작한다', async () => {
+      const activeRef: { current: Promise<unknown> | null } = { current: null };
+      const controller = new AbortController();
+      let matchedInSuccess = false;
+      let matchedInSettled = false;
+
+      const p1 = asyncWave([42], {
+        onSuccess: () => {
+          matchedInSuccess = activeRef.current === p1;
+        },
+        onSettled: () => {
+          matchedInSettled = activeRef.current === p1;
+        },
+      });
+      activeRef.current = p1;
+      await p1;
+      expect(matchedInSuccess).toBe(true);
+      expect(matchedInSettled).toBe(true);
+
+      let matchedInAbort = false;
+      const p2 = asyncWave([() => new Promise((r) => setTimeout(r, 50))], {
+        signal: controller.signal,
+        onAbort: () => {
+          matchedInAbort = activeRef.current === p2;
+        },
+      });
+      activeRef.current = p2;
+      controller.abort('cancel');
+      await p2;
+      expect(matchedInAbort).toBe(true);
+    });
+
+    test('useFakeTimers 환경에서 동기 advanceTimersByTime으로 timeout이 발동한다', async () => {
+      vi.useFakeTimers();
+      try {
+        const onError = vi.fn((_err?: unknown) => 'timed-out');
+        const onAbort = vi.fn();
+
+        const promise = asyncWave(
+          [
+            () =>
+              new Promise((resolve) => {
+                setTimeout(() => resolve('slow'), 2000);
+              }),
+          ],
+          {
+            timeout: 1000,
+            onError,
+            onAbort,
+          },
+        );
+
+        vi.advanceTimersByTime(1000);
+        await expect(promise).resolves.toBe('timed-out');
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError.mock.calls[0]?.[0]).toMatchObject({
+          name: 'TimeoutError',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test('기본 abort()와 커스텀 객체 reason 모두 onAbort로 라우팅되고 반환값을 무시한 채 undefined로 흡수된다', async () => {
+      const c1 = new AbortController();
+      const onError = vi.fn();
+      const onSettled1 = vi.fn();
+
+      const p1 = asyncWave([() => new Promise((r) => setTimeout(r, 50))], {
+        signal: c1.signal,
+        onError,
+        onAbort: (() => 'should-be-ignored') as unknown as () => void,
+        onSettled: onSettled1,
+      });
+      setTimeout(() => c1.abort(), 5);
+
+      await expect(p1).resolves.toBeUndefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onSettled1).toHaveBeenCalledTimes(1);
+      expect(onSettled1.mock.calls[0]?.[0]).toBeUndefined();
+      expect(onSettled1.mock.calls[0]?.[1]).toMatchObject({
+        name: 'AbortError',
+      });
+
+      const c2 = new AbortController();
+      const customReason = { code: 'SUPERSEDED' };
+      const onAbort2 = vi.fn();
+      const onSettled2 = vi.fn();
+
+      const p2 = asyncWave([() => new Promise((r) => setTimeout(r, 50))], {
+        signal: c2.signal,
+        onError,
+        onAbort: onAbort2,
+        onSettled: onSettled2,
+      });
+      setTimeout(() => c2.abort(customReason), 5);
+
+      await expect(p2).resolves.toBeUndefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort2).toHaveBeenCalledWith(customReason, {
+        phase: 'pipeline',
+        stepIndex: 0,
+      });
+      expect(onSettled2).toHaveBeenCalledWith(undefined, customReason);
+    });
+
+    test('이미 aborted된 signal은 onBefore를 건너뛰고 onAbort({ phase: before }) 후 undefined로 이행한다', async () => {
+      const controller = new AbortController();
+      controller.abort('already-aborted');
+      const onBefore = vi.fn();
+      const onError = vi.fn();
+      const onAbort = vi.fn();
+      const onSettled = vi.fn();
+
+      await expect(
+        asyncWave([10], {
+          signal: controller.signal,
+          onBefore,
+          onError,
+          onAbort,
+          onSettled,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(onBefore).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledWith('already-aborted', {
+        phase: 'before',
+      });
+      expect(onSettled).toHaveBeenCalledWith(undefined, 'already-aborted');
+    });
+
+    test('timeout 만료는 onAbort가 아니라 onError로 라우팅된다', async () => {
+      const controller = new AbortController();
+      const onAbort = vi.fn();
+      const onError = vi.fn((_err?: unknown) => 'fallback');
+
+      await expect(
+        asyncWave([() => new Promise((r) => setTimeout(r, 60))], {
+          signal: controller.signal,
+          timeout: 15,
+          onAbort,
+          onError,
+        }),
+      ).resolves.toBe('fallback');
+
+      expect(onAbort).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]?.[0]).toMatchObject({
+        name: 'TimeoutError',
+      });
+    });
+
+    test('onAbort 내부에서 예외를 다시 던지면 해당 에러로 거부하고 onSettled에 전달한다', async () => {
+      const controller = new AbortController();
+      const rethrown = new Error('abort rethrow');
+      const onSettled = vi.fn();
+
+      const p = asyncWave([() => new Promise((r) => setTimeout(r, 50))], {
+        signal: controller.signal,
+        onAbort: () => {
+          throw rethrown;
+        },
+        onSettled,
+      });
+      setTimeout(() => controller.abort('cancelled'), 5);
+
+      await expect(p).rejects.toBe(rethrown);
+      expect(onSettled).toHaveBeenCalledWith(undefined, rethrown);
+    });
+
+    test('같은 틱에서 네트워크 오류와 signal.abort()가 겹치면 signal 취소 사유로 onAbort에 라우팅한다', async () => {
+      const controller = new AbortController();
+      const onError = vi.fn();
+      const onAbort = vi.fn();
+
+      await expect(
+        asyncWave(
+          [
+            () => {
+              controller.abort('cancelled');
+              throw new Error('network error after abort');
+            },
+          ],
+          {
+            signal: controller.signal,
+            onError,
+            onAbort,
+          },
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledWith('cancelled', {
+        phase: 'pipeline',
+        stepIndex: 0,
+      });
+    });
+
+    test('onAbort를 생략하면 v2.0과 동일하게 onError로 폴백한다', async () => {
+      const controller = new AbortController();
+      const onError = vi.fn(() => 'v2-compat');
+
+      const p = asyncWave([() => new Promise((r) => setTimeout(r, 50))], {
+        signal: controller.signal,
+        onError,
+      });
+      setTimeout(() => controller.abort('legacy-abort'), 5);
+
+      await expect(p).resolves.toBe('v2-compat');
+      expect(onError).toHaveBeenCalledWith('legacy-abort', {
+        phase: 'pipeline',
+        stepIndex: 0,
+      });
+    });
+
+    test('timeout 발동 직후 catch 실행 전에 controller.abort()가 호출되면 onError 대신 onAbort로 라우팅한다', async () => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const onError = vi.fn();
+        const onAbort = vi.fn();
+        const onSettled = vi.fn();
+
+        const p = asyncWave([() => new Promise((r) => setTimeout(r, 200))], {
+          signal: controller.signal,
+          timeout: 50,
+          onError,
+          onAbort,
+          onSettled,
+        });
+
+        await Promise.resolve();
+        vi.advanceTimersByTime(50);
+        controller.abort('superseded-after-timeout');
+
+        await expect(p).resolves.toBeUndefined();
+        expect(onError).not.toHaveBeenCalled();
+        expect(onAbort).toHaveBeenCalledWith('superseded-after-timeout', {
+          phase: 'pipeline',
+          stepIndex: 0,
+        });
+        expect(onSettled).toHaveBeenCalledWith(
+          undefined,
+          'superseded-after-timeout',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test('onBefore 동기 예외 직후 같은 틱에서 controller.abort()가 호출되면 onError 대신 onAbort로 라우팅한다', async () => {
+      const controller = new AbortController();
+      const onError = vi.fn();
+      const onAbort = vi.fn();
+      const onSettled = vi.fn();
+
+      const p = asyncWave([10], {
+        signal: controller.signal,
+        onBefore: () => {
+          throw new Error('sync before failure');
+        },
+        onError,
+        onAbort,
+        onSettled,
+      });
+      controller.abort('superseded-after-sync-throw');
+
+      await expect(p).resolves.toBeUndefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledWith('superseded-after-sync-throw', {
+        phase: 'before',
+      });
+      expect(onSettled).toHaveBeenCalledWith(
+        undefined,
+        'superseded-after-sync-throw',
+      );
+    });
+
+    test('이미 aborted된 signal이어도 TypeError·RangeError 같은 입력 검증 실패는 onAbort로 삼키지 않는다', async () => {
+      const controller = new AbortController();
+      controller.abort('already-aborted');
+
+      const onAbort = vi.fn();
+      const onError = vi.fn((_err?: unknown) => 'validation-handled');
+
+      await expect(
+        asyncWave(
+          // @ts-expect-error 런타임 가드 검증용 잘못된 입력
+          'not-an-array',
+          {
+            signal: controller.signal,
+            onAbort,
+            onError,
+          },
+        ),
+      ).resolves.toBe('validation-handled');
+
+      expect(onAbort).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(TypeError);
+
+      await expect(
+        asyncWave([10], {
+          signal: controller.signal,
+          timeout: -1,
+          onAbort,
+        }),
+      ).rejects.toThrow(RangeError);
+      expect(onAbort).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('실전 연속 검색·취소 시나리오', () => {
+    type ApiResult<T> =
+      | { success: true; payload: T }
+      | { success: false; error: Error };
+
+    function createSearchController() {
+      const controllerRef: { current: AbortController | null } = {
+        current: null,
+      };
+      const state = {
+        isSearching: false,
+        items: [] as string[],
+        hasSearched: false,
+        abortedSockets: [] as string[],
+      };
+
+      const fetchMaterialsApi = (
+        query: string,
+        delayMs: number,
+        { signal }: { signal: AbortSignal },
+      ) =>
+        new Promise<ApiResult<{ items: string[] }>>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve({
+              success: true,
+              payload: { items: [`${query}-1`, `${query}-2`] },
+            });
+          }, delayMs);
+
+          signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              state.abortedSockets.push(query);
+              const err = new Error(`Aborted ${query}`);
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+
+      const stepUnwrapResult = (res: ApiResult<{ items: string[] }>) => {
+        if (!res.success) throw res.error;
+        return res.payload.items;
+      };
+
+      const stepMapCandidates = (items: string[]) =>
+        items.map((item) => item.toUpperCase());
+
+      const search = (query: string, delayMs: number, timeoutMs = 500) => {
+        controllerRef.current?.abort();
+        const controller = new AbortController();
+        controllerRef.current = controller;
+
+        return asyncWave(
+          [
+            () =>
+              fetchMaterialsApi(query, delayMs, { signal: controller.signal }),
+            stepUnwrapResult,
+            stepMapCandidates,
+          ],
+          {
+            signal: controller.signal,
+            timeout: timeoutMs,
+            onBefore: () => {
+              state.isSearching = true;
+            },
+            onSuccess: (mappedItems) => {
+              state.items = mappedItems;
+              state.hasSearched = true;
+            },
+            onError: () => {
+              state.items = [];
+              state.hasSearched = true;
+            },
+            onAbort: () => {},
+            onSettled: (_data, error) => {
+              if (error) controller.abort();
+              if (controllerRef.current !== controller) return;
+              controllerRef.current = null;
+              state.isSearching = false;
+            },
+          },
+        );
+      };
+
+      return { state, controllerRef, search };
+    }
+
+    test('빠른 연속 검색 전환 시 이전 요청이 최신 결과를 덮어쓰지 않고 로딩이 유지된다', async () => {
+      const { state, controllerRef, search } = createSearchController();
+
+      const pA = search('alpha', 60);
+      expect(state.isSearching).toBe(true);
+
+      await new Promise((r) => setTimeout(r, 10));
+      const pB = search('beta', 15);
+      expect(state.isSearching).toBe(true);
+
+      await Promise.all([pA, pB]);
+
+      expect(state.abortedSockets).toEqual(['alpha']);
+      expect(state.items).toEqual(['BETA-1', 'BETA-2']);
+      expect(state.hasSearched).toBe(true);
+      expect(state.isSearching).toBe(false);
+      expect(controllerRef.current).toBeNull();
+    });
+
+    test('타임아웃 발생 시 onError로 빈 복구하고 onSettled의 controller.abort()로 소켓까지 정리한다', async () => {
+      const { state, controllerRef, search } = createSearchController();
+
+      await search('slow', 100, 15);
+
+      expect(state.abortedSockets).toEqual(['slow']);
+      expect(state.items).toEqual([]);
+      expect(state.hasSearched).toBe(true);
+      expect(state.isSearching).toBe(false);
+      expect(controllerRef.current).toBeNull();
+    });
+
+    test('단독 취소(즉시·진행 중) 시 unhandledRejection 없이 소켓과 로딩 상태를 정리한다', async () => {
+      const unhandledHandler = vi.fn();
+      process.on('unhandledRejection', unhandledHandler);
+
+      try {
+        const { state, controllerRef, search } = createSearchController();
+
+        const immediate = search('instant-close', 60);
+        expect(state.isSearching).toBe(true);
+        controllerRef.current?.abort('modal-closed');
+        await immediate;
+
+        expect(state.abortedSockets).toEqual([]);
+        expect(state.isSearching).toBe(false);
+        expect(controllerRef.current).toBeNull();
+
+        const inFlight = search('modal', 60);
+        expect(state.isSearching).toBe(true);
+
+        await new Promise((r) => setTimeout(r, 10));
+        controllerRef.current?.abort('modal-closed');
+        await inFlight;
+
+        expect(state.abortedSockets).toEqual(['modal']);
+        expect(state.hasSearched).toBe(false);
+        expect(state.isSearching).toBe(false);
+        expect(controllerRef.current).toBeNull();
+        expect(unhandledHandler).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandledHandler);
+      }
     });
   });
 });

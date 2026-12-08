@@ -4,6 +4,7 @@ import {
   type AsyncWaveErrorContext,
   type AsyncWaveOptions,
   asyncWave,
+  type OnAbort,
 } from '../index';
 
 describe('asyncWave 타입 추론', () => {
@@ -165,5 +166,62 @@ describe('asyncWave 타입 추론', () => {
     });
 
     expectTypeOf(result).toEqualTypeOf<Promise<unknown>>();
+  });
+
+  test('onAbort 유무에 따라 반환 타입의 undefined 포함 여부를 정확히 구분한다', () => {
+    const withoutAbort = asyncWave([10, (n) => n + 1], {
+      onError: () => 'fallback' as const,
+    });
+    expectTypeOf(withoutAbort).toEqualTypeOf<Promise<number | 'fallback'>>();
+
+    const withAbortOnly = asyncWave([10, (n) => n + 1], {
+      onAbort: (reason, context) => {
+        expectTypeOf(reason).toEqualTypeOf<unknown>();
+        expectTypeOf(context).toEqualTypeOf<AsyncWaveErrorContext>();
+      },
+    });
+    expectTypeOf(withAbortOnly).toEqualTypeOf<Promise<number | undefined>>();
+
+    const withErrorAndAbort = asyncWave([10, (n) => n + 1], {
+      onError: () => 'fallback' as const,
+      onAbort: () => {},
+    });
+    expectTypeOf(withErrorAndAbort).toEqualTypeOf<
+      Promise<number | 'fallback' | undefined>
+    >();
+
+    const tasks: unknown[] = [10, (n: number) => n + 1];
+    const dynamicWithoutAbort = asyncWave<number>(tasks, {});
+    expectTypeOf(dynamicWithoutAbort).toEqualTypeOf<Promise<number>>();
+
+    const dynamicWithAbort = asyncWave<number>(tasks, {
+      onAbort: () => {},
+    });
+    expectTypeOf(dynamicWithAbort).toEqualTypeOf<Promise<number | undefined>>();
+
+    const dynamicWithBoth = asyncWave<number, string>(tasks, {
+      onError: () => 'fallback',
+      onAbort: () => {},
+    });
+    expectTypeOf(dynamicWithBoth).toEqualTypeOf<
+      Promise<number | string | undefined>
+    >();
+
+    const abortHandler: OnAbort = () => {};
+    const externalOptionsWithAbort: AsyncWaveOptions<
+      number,
+      'fallback',
+      void | Promise<void>
+    > = {
+      onError: () => 'fallback',
+      onAbort: abortHandler,
+    };
+    const externalResult = asyncWave(
+      [10, (n) => n + 1],
+      externalOptionsWithAbort,
+    );
+    expectTypeOf(externalResult).toEqualTypeOf<
+      Promise<number | 'fallback' | undefined>
+    >();
   });
 });

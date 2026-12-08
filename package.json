@@ -1,6 +1,6 @@
 {
   "name": "async-wave",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "description": "Type-safe, zero-dependency sequential Promise pipeline with lifecycle hooks, AbortSignal cancellation, timeout, and step diagnostics.",
   "type": "module",
   "sideEffects": false,

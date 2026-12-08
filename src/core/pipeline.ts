@@ -1,10 +1,11 @@
 import type {
   AsyncWaveErrorContext,
   AsyncWaveErrorPhase,
+  OnAbort,
   OnError,
   OnSettled,
 } from '../@types';
-import { type CancellationController, getAbortReason } from './cancellation';
+import type { CancellationController } from './cancellation';
 import { validateTimeout } from './options';
 
 export interface ExecutionTracker {
@@ -54,6 +55,14 @@ function buildErrorContext(tracker: ExecutionTracker): AsyncWaveErrorContext {
   };
 }
 
+export function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    typeof (value as PromiseLike<unknown>).then === 'function'
+  );
+}
+
 // 시작 직후 양보나 onBefore 실패 시 이미 reject된 tasks[0]의 unhandledRejection 방지
 export function guardInitialPromise(tasks: readonly unknown[]): void {
   if (!Array.isArray(tasks) || tasks.length === 0) {
@@ -69,21 +78,12 @@ export function guardInitialPromise(tasks: readonly unknown[]): void {
 export function validateExecutionInputs(
   tasks: readonly unknown[],
   rawTimeout: unknown,
-  signal: AbortSignal | undefined,
-  tracker: ExecutionTracker,
 ): number | undefined {
   if (!Array.isArray(tasks)) {
     throw new TypeError('asyncWave expects an array as its first argument.');
   }
 
-  const validTimeout = validateTimeout(rawTimeout);
-
-  if (signal?.aborted) {
-    tracker.phase = 'before';
-    throw getAbortReason(signal);
-  }
-
-  return validTimeout;
+  return validateTimeout(rawTimeout);
 }
 
 export async function runPipeline(
@@ -91,6 +91,8 @@ export async function runPipeline(
   cancellation: CancellationController,
   tracker: ExecutionTracker,
 ): Promise<unknown> {
+  cancellation.throwIfAborted();
+
   if (tasks.length === 0) {
     return undefined;
   }
@@ -102,6 +104,8 @@ export async function runPipeline(
   let result = await cancellation.race(resolveInitialTask(first));
 
   for (let i = 1; i < tasks.length; i += 1) {
+    cancellation.throwIfAborted();
+
     tracker.stepIndex = i;
     // 비함수 단계 TypeError에 직전 단계 함수 이름이 섞이지 않게 초기화
     tracker.stepName = undefined;
@@ -141,6 +145,21 @@ export async function resolveErrorOutcome<E>(
   }
 }
 
+export async function resolveAbortOutcome(
+  reason: unknown,
+  tracker: ExecutionTracker,
+  onAbort: OnAbort,
+): Promise<ExecutionOutcome<never, undefined>> {
+  const context = buildErrorContext(tracker);
+
+  try {
+    await onAbort(reason, context);
+    return { kind: 'recovered', value: undefined, error: reason };
+  } catch (rethrowError) {
+    return { kind: 'rejected', error: rethrowError };
+  }
+}
+
 export async function notifySettled<R, E>(
   outcome: ExecutionOutcome<R, E>,
   onSettled: OnSettled<R> | undefined,
@@ -154,6 +173,6 @@ export async function notifySettled<R, E>(
     return;
   }
 
-  // v2 규약상 onError로 복구해도 onSettled에는 (undefined, 원본 에러)를 전달
+  // v2 규약상 onError·onAbort로 복구해도 onSettled에는 (undefined, 원본 에러/사유)를 전달
   await onSettled(undefined, outcome.error);
 }
