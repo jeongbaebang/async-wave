@@ -41,6 +41,16 @@ pnpm add async-wave
 
 ## Quick Start
 
+Start with a minimal linear pipeline:
+
+```ts
+import { asyncWave } from 'async-wave';
+
+const profile = await asyncWave([userId, fetchUser, formatProfile]);
+```
+
+With lifecycle hooks, cancellation, and timeout:
+
 ```ts
 import { asyncWave } from 'async-wave';
 
@@ -70,14 +80,16 @@ const profile = await asyncWave([userId, fetchUser, formatProfile], {
 - **Automatic step inference**: Infers return-to-parameter types across up to 10 tuple steps (with explicit generic fallback for dynamic arrays).
 - **Predictable lifecycle & cancellation**: Synchronous `onBefore` entry preserves UI event batching, `onAbort` separates intentional cancellation from errors, and `onError` provides `{ phase, stepIndex, stepName }`.
 
-## When to Use / When Not to Use
+## When to Use & Non-Goals
 
-- **Use `async-wave` when**:
-  - You have a linear multi-step async flow (`A → B → C`) that shares loading, telemetry, fallback recovery, or cleanup hooks.
-  - You want `AbortSignal` cancellation (`onAbort`), an overall `timeout`, and `{ phase, stepIndex, stepName }` failure diagnostics in one zero-dependency helper.
-- **Do not use `async-wave` when**:
-  - Steps need complex `if`/`for` branching or later steps cross-reference multiple earlier intermediate values — plain `async/await` with `try/catch/finally` is clearer.
-  - Caching, request deduplication, or retries are the primary concern — use **TanStack Query**, **ky**, or **p-retry** (or call `asyncWave` inside `mutationFn`).
+- **Good fit**:
+  - Linear multi-step async flows (`A → B → C`) that share loading, telemetry, fallback recovery, or cleanup hooks.
+  - Projects that want `AbortSignal` cancellation (`onAbort`), an overall `timeout`, and `{ phase, stepIndex, stepName }` step diagnostics in one zero-dependency helper.
+- **Non-Goals** (intentionally out of scope):
+  - **Complex branching or multi-variable cross-references**: If steps need `if`/`for` branches or later steps read several earlier values, plain `async/await` with `try/catch/finally` is clearer.
+  - **Caching, deduplication, or automatic retries**: Use **TanStack Query**, **ky**, or **p-retry** (or compose `asyncWave` inside `mutationFn` / `queryFn`).
+  - **Cross-hook UI batching across async boundaries**: `onBefore` enters synchronously, while `onSuccess`/`onError`/`onAbort` and `onSettled` cross microtask boundaries—commit coupled state fields atomically when intermediate states matter.
+  - **Direct socket or transport management**: `signal` and `timeout` stop pipeline flow only; pass an `AbortSignal` directly to `fetch()` to close underlying network sockets.
 
 ## Execution Model & Routing
 
@@ -97,6 +109,8 @@ Errors and cancellations are routed by **cause**, not by checking `error.name ==
 | `options.signal` aborted (any `reason`) | `onAbort(reason, ctx)` → resolves `undefined` *(or rejects if re-thrown)* | Falls back to `onError(reason, ctx)` *(or rejects if omitted)* | `(undefined, reason)` |
 | `timeout` expired (`TimeoutError`) | `onError(err, ctx)` *(never `onAbort`)* | `onError(err, ctx)` *(or rejects if omitted)* | `(undefined, timeoutError)` |
 | Thrown / rejected error in hook or step | `onError(err, ctx)` | `onError(err, ctx)` *(or rejects if omitted)* | `(undefined, originalError)` |
+
+> **Note**: Passing `AbortSignal.timeout(ms)` via `options.signal` routes to `onAbort` (because it arrives through `options.signal`, even though `signal.reason.name === 'TimeoutError'`), whereas `options.timeout` routes `TimeoutError` to `onError`.
 
 ## Recipes
 
@@ -212,7 +226,11 @@ function UserSearch() {
 }
 ```
 
-### 3. TanStack Query: Compose Inside `useMutation`
+> **Notes on batching & early abort**:
+> - React 19 `useState` (`DefaultLane`) coalesces synchronous `onSuccess`/`onError` and `onSettled` updates into one macrotask render, whereas synchronous external stores (e.g., Zustand `useSyncExternalStore`), microtask watchers (e.g., Vue `watch`), `flushSync`, or `async` `onSuccess` hooks observe each update—commit coupled state fields (`items`, `loading`) together in one transition in those environments.
+> - Wrapping the request as `() => fetch(...)` prevents opening a socket at all if `controller.abort()` fires in the same synchronous tick.
+
+### 3. TanStack Query: Compose Inside `useMutation` & `useQuery`
 
 `useMutation` already handles pending state, cache invalidation, and UI notifications. Keep `asyncWave` focused on step sequencing, `timeout`, and `{ phase, stepIndex, stepName }` telemetry inside `mutationFn`, then re-throw so `useMutation` handles the rest.
 
@@ -245,6 +263,21 @@ function useUpdateAvatarMutation() {
   });
 }
 ```
+
+When calling `asyncWave` inside `useQuery`'s `queryFn`, forward TanStack Query's `signal` and **omit `onAbort` (or `throw reason` inside it)**:
+
+```ts
+useQuery({
+  queryKey: ['users', query],
+  queryFn: ({ signal }) =>
+    asyncWave(
+      [() => fetch(`/api/users?q=${encodeURIComponent(query)}`, { signal }), parseJson],
+      { signal }, // omit onAbort so external aborts reject instead of resolving undefined
+    ),
+});
+```
+
+Passing `onAbort: () => {}` inside `queryFn` resolves to `undefined` when an external signal aborts, triggering TanStack Query v5's `data is undefined` error.
 
 ### 4. Remote Config & Feature Flags: Timeout Fallback Recovery
 
@@ -310,7 +343,7 @@ An array of an initial value/task followed by step callbacks. The input array is
 | Abort `fetch` on timeout too | Pass `AbortSignal.timeout(ms)` to `fetch` and `timeout` to `asyncWave` |
 | Abort both on manual `abort()` or `timeout` | Share one `AbortController` `signal` with both and call `if (error) controller.abort()` in `onSettled` |
 
-> **Tip (Node 20+ · modern browsers)**: You can also combine `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` and pass that signal to both `fetch` and `asyncWave` to avoid calling `controller.abort()` inside `onSettled`.
+> **Tip (Node 20+ · modern browsers)**: Pass `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` to `fetch()`, while passing `signal: controller.signal` and `timeout: 5000` separately to `asyncWave`. Manual `controller.abort()` routes to `onAbort`, timeouts route to `onError`, and `fetch` closes automatically in both cases without calling `controller.abort()` in `onSettled`.
 
 ### `AsyncWaveErrorContext`
 
@@ -331,7 +364,8 @@ interface AsyncWaveErrorContext {
 1. **`onError` and `onAbort` absorb rejections by default**: Returning normally (even `undefined`) from `onError` or `onAbort` resolves the Promise instead of rejecting. Re-throw inside the hook when you only want logging or side effects.
 2. **Do not reference `const p = asyncWave(...)` inside `onBefore`**: Because `onBefore` enters synchronously, the returned binding `p` is still in the temporal dead zone (TDZ). Referencing `p` inside `onSuccess`, `onError`, `onAbort`, and `onSettled` works normally because those run asynchronously.
 3. **Keep `onSettled` cleanup idempotent**: `onSettled` runs once per call even when `onBefore` is skipped (such as a pre-aborted `signal` or invalid `timeout`). Write `setLoading(false)` rather than decrementing a counter assuming `onBefore` always ran.
-4. **Always pass `signal` to `fetch()` if sockets must close**: Without a `signal` on `fetch()`, `asyncWave` stops advancing steps on cancel/timeout while the underlying HTTP request keeps running in the background.
+4. **Separate `AbortSignal.timeout` from `options.signal` when using `onAbort`**: Passing `AbortSignal.timeout(ms)` directly as `options.signal` routes timeouts to `onAbort` instead of `onError`. Keep `AbortSignal.timeout(ms)` on `fetch()` and use `options.timeout` on `asyncWave`.
+5. **Use block bodies `{ ... }` for side-effect helpers returning non-`void` values**: Because `onBefore`, `onSuccess`, `onAbort`, and `onSettled` return `void | Promise<void>`, concise arrow functions like `() => log.push('x')` (which return `number` or `boolean`) fail TypeScript overload matching with a `never` error on `tasks`. Wrap them in braces (`() => { log.push('x'); }`).
 
 ## AI Coding Agents
 
