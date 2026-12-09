@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/async-wave.png" alt="async-wave logo" width="160" height="160" style="border-radius: 32px;" />
   <h1>async-wave</h1>
-  <p>초기값과 콜백 배열을 하나의 네이티브 <code>Promise</code> 파이프라인으로 순차 실행하고, 동기 진입 <code>onBefore</code>와 <code>onSuccess</code>, <code>onError</code>, <code>onAbort</code>, <code>onSettled</code> 훅, <code>AbortSignal</code> 취소, 타임아웃을 함께 제어하는 유틸리티입니다.</p>
+  <p>초기값과 콜백 배열을 하나의 네이티브 <code>Promise</code> 파이프라인으로 순서대로 실행하고, 동기 진입 <code>onBefore</code>와 <code>onSuccess</code>, <code>onError</code>, <code>onAbort</code>, <code>onSettled</code> 훅, <code>AbortSignal</code> 취소, 타임아웃을 함께 다루는 유틸리티입니다.</p>
 
   <p>
     <a href="https://www.npmjs.com/package/async-wave"><img src="https://img.shields.io/npm/v/async-wave.svg" alt="npm version" /></a>
@@ -41,6 +41,16 @@ pnpm add async-wave
 
 ## Quick Start
 
+가장 단순한 선형 파이프라인부터 시작할 수 있습니다.
+
+```ts
+import { asyncWave } from 'async-wave';
+
+const profile = await asyncWave([userId, fetchUser, formatProfile]);
+```
+
+생명주기 훅과 취소, 타임아웃까지 붙이면 다음 형태가 됩니다.
+
 ```ts
 import { asyncWave } from 'async-wave';
 
@@ -55,7 +65,7 @@ const profile = await asyncWave([userId, fetchUser, formatProfile], {
     reportError({ phase, stepIndex, stepName, error });
     throw error; // 실패를 유지하려면 다시 던짐 (값을 반환하면 그 값으로 복구)
   },
-  onAbort: () => {}, // signal 취소를 undefined로 흡수하고 onError로 보내지 않음
+  onAbort: () => {}, // signal 취소를 undefined로 흡수해 onError로 넘기지 않음
   onSettled: (_data, error) => {
     if (error) controller.abort();
     setLoading(false);
@@ -68,20 +78,22 @@ const profile = await asyncWave([userId, fetchUser, formatProfile], {
 - **Zero-dependency**: 외부 런타임 의존성이 없으며 UMD gzip 크기가 `~1.6 kB` 수준입니다.
 - **범용 모듈 출력**: ESM, CJS, UMD 번들과 `.d.mts`/`.d.cts` 타입 선언을 `ES2020` 타겟으로 배포합니다.
 - **단계별 자동 타입 추론**: 앞 콜백의 반환 타입을 다음 콜백 매개변수로 10단계까지 자동 연결합니다. 동적 배열은 제네릭으로 타입을 지정합니다.
-- **실행 제어와 오류 추적**: `onBefore` 동기 진입으로 UI 상태 배칭과 중복 클릭 방어를 유지하고, `onAbort`로 취소를 분리하며, `onError`에 `{ phase, stepIndex, stepName }` 컨텍스트를 넘깁니다.
+- **예측 가능한 생명주기와 취소 분기**: `onBefore` 동기 진입이 UI 이벤트 배칭과 중복 클릭 방어를 살려두고, `onAbort`가 의도적 취소를 분리하며, `onError`에 `{ phase, stepIndex, stepName }` 컨텍스트를 넘깁니다.
 
-## 언제 쓰고, 언제 피하는 게 좋은가
+## 사용 범위와 Non-Goals
 
-- **쓰기 좋은 경우**:
-  - 선형 다단계 비동기 흐름(`A → B → C`)에 로딩, 오류 보고, 복구, 정리 훅을 공통으로 붙일 때
-  - 의존성 없는 작은 헬퍼 하나로 `AbortSignal` 취소(`onAbort`), 전체 `timeout`, 실패 지점(`stepIndex`/`stepName`) 추적을 함께 쓸 때
-- **피하는 편이 나은 경우**:
-  - 단계 중간에 복잡한 `if`/`for` 분기가 들어가거나, 앞 단계에서 만든 여러 변수를 뒤에서 교차 참조할 때는 일반 `async/await` + `try/catch/finally`가 더 읽기 쉽습니다.
-  - 응답 캐싱, 요청 중복 제거, 자동 재시도가 목적이라면 **TanStack Query**, **ky**, **p-retry**를 쓰거나 `mutationFn` 안에서만 `asyncWave`를 호출하는 편이 낫습니다.
+- **잘 맞는 경우**:
+  - 로딩, 오류 보고, 대체값 복구, 정리 훅을 공통으로 붙이는 선형 다단계 흐름(`A → B → C`)
+  - 의존성 없는 작은 헬퍼 하나로 `AbortSignal` 취소(`onAbort`), 전체 `timeout`, 실패 지점(`stepIndex`/`stepName`) 추적을 함께 쓰고 싶을 때
+- **Non-Goals (의도적으로 다루지 않는 영역)**:
+  - **복잡한 분기와 교차 참조**: 중간에 `if`/`for` 분기가 많이 들어가거나 앞 단계에서 만든 변수를 뒤에서 여럿 참조한다면 일반 `async/await` + `try/catch/finally`가 더 읽기 쉽습니다.
+  - **캐싱, 요청 중복 제거, 자동 재시도**: **TanStack Query**, **ky**, **p-retry** 역할입니다. `mutationFn`이나 `queryFn` 내부에서 단계 연결용으로만 `asyncWave`를 호출하세요.
+  - **비동기 경계를 넘는 훅 간 UI 배칭 보장**: `onBefore`만 호출 턴에서 동기로 돌고 `onSuccess`/`onError`/`onAbort`와 `onSettled` 사이에는 마이크로태스크 경계가 있습니다. 중간 상태 노출을 막아야 한다면 앱 코드에서 관련 상태를 한 번에 커밋하세요.
+  - **소켓·전송 계층 직접 제어**: `signal`과 `timeout`은 파이프라인 흐름만 멈춥니다. 열린 HTTP 요청까지 끊으려면 `fetch()`에도 `signal`을 넘겨야 합니다.
 
 ## 실행 모델과 분기 규칙
 
-`asyncWave`는 두 단계로 나뉘어 실행합니다. 시작 직전 준비와 `onBefore()` 본문은 호출 턴에서 동기로 돌고, 실제 파이프라인과 후속 훅은 마이크로태스크 이후 비동기로 실행합니다.
+`asyncWave`는 두 구간으로 나뉩니다. UI 트리거와 맞물려야 하는 준비 작업과 `onBefore()` 본문은 호출 턴에서 동기로 돌리고, 파이프라인 본문과 후속 훅은 마이크로태스크 이후 비동기로 넘깁니다(동기·비동기 혼용으로 호출 순서를 어지럽히지 않음).
 
 ```text
 asyncWave(tasks, options)
@@ -97,6 +109,8 @@ asyncWave(tasks, options)
 | `options.signal` 취소 (커스텀 `reason` 포함) | `onAbort(reason, ctx)` 실행 후 `undefined` 반환 *(재던짐 시 거부)* | `onError(reason, ctx)` 폴백 *(없으면 거부)* | `(undefined, reason)` |
 | `timeout` 만료 (`TimeoutError`) | `onError(err, ctx)` 실행 *(`onAbort` 미호출)* | `onError(err, ctx)` *(없으면 거부)* | `(undefined, timeoutError)` |
 | 단계 또는 훅 내부 예외 | `onError(err, ctx)` 실행 | `onError(err, ctx)` *(없으면 거부)* | `(undefined, originalError)` |
+
+> **참고**: `AbortSignal.timeout(ms)`를 `options.signal`로 넘기면 `signal.reason.name`이 `'TimeoutError'`라도 `options.signal` 경로를 타므로 `onAbort`가 호출됩니다. 타임아웃을 `onError`로 보내려면 `options.timeout`을 쓰세요.
 
 ## 실전 레시피
 
@@ -154,7 +168,7 @@ const profile = await asyncWave(
 
 ### 2. React 검색 · 탭 전환: 이전 요청 덮어쓰기 차단 (`signal` · `onAbort` · `timeout`)
 
-검색어를 빠르게 입력하거나 탭을 전환할 때는 새 요청을 시작하기 전에 직전 `AbortController`를 중단합니다. `onBefore`가 동기로 진입해 React 이벤트 배칭과 맞물리고, 밀려난 이전 실행은 `onAbort`가 흡수하므로 `AbortError` 문자열 분기나 `onSuccess`/`onError` 중복 가드를 쓰지 않아도 됩니다.
+검색어를 빠르게 입력하거나 탭을 바꿀 때는 새 요청을 시작하기 전에 직전 `AbortController`를 중단합니다. `onBefore`가 동기로 진입해 React 이벤트 배칭과 맞물리고, 밀려난 이전 실행은 `onAbort`가 흡수하므로 `AbortError` 문자열 분기나 `onSuccess`/`onError` 중복 가드를 쓸 필요가 없습니다.
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
@@ -212,9 +226,13 @@ function UserSearch() {
 }
 ```
 
-### 3. TanStack Query: `useMutation`과 역할 분담
+> **배칭과 조기 차단 참고**:
+> - React 19 일반 `useState`(`DefaultLane`)는 동기 `onSuccess`/`onError`와 `onSettled`를 한 매크로태스크 렌더로 합칩니다. 반대로 Zustand(`useSyncExternalStore`) 같은 동기 외부 스토어나 Vue `watch`, `flushSync`, `async` `onSuccess`를 쓸 때는 각 갱신이 따로 잡히므로 `items`와 `loading` 같은 연관 상태를 한 번에 커밋하세요.
+> - 첫 요청을 `() => fetch(...)`처럼 함수로 감싸두면 같은 동기 틱에서 바로 `abort()`가 불렸을 때 네트워크 요청 자체를 열지 않습니다.
 
-`useMutation` 자체가 대기 상태, 캐시 무효화, 토스트 알림을 관리합니다. `mutationFn` 안에서는 단계 연결, `timeout`, 실패 단계 추적만 `asyncWave`에 맡기고 에러를 다시 던지면 `useMutation`의 후처리가 그대로 이어집니다.
+### 3. TanStack Query: `useMutation` · `useQuery`와 역할 나누기
+
+`useMutation` 자체가 대기 상태와 캐시 무효화, 토스트 알림을 관리합니다. `mutationFn` 안에서는 단계 연결, `timeout`, 실패 단계 추적만 `asyncWave`에 맡기고 에러를 다시 던져 `useMutation` 후처리가 이어지게 합니다.
 
 ```ts
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -247,6 +265,21 @@ function useUpdateAvatarMutation() {
   });
 }
 ```
+
+`useQuery`의 `queryFn` 안에서 쓸 때는 TanStack Query가 넘겨주는 `signal`을 그대로 연결하고 **`onAbort`는 생략하거나 내부에서 `throw reason`을 호출**하세요.
+
+```ts
+useQuery({
+  queryKey: ['users', query],
+  queryFn: ({ signal }) =>
+    asyncWave(
+      [() => fetch(`/api/users?q=${encodeURIComponent(query)}`, { signal }), parseJson],
+      { signal }, // 외부 signal 취소 시 undefined로 흡수하지 않도록 onAbort 생략
+    ),
+});
+```
+
+`queryFn` 안에서 `onAbort: () => {}`를 쓰면 외부 `signal`로 중단됐을 때 `undefined`로 이행해 TanStack Query v5의 `data is undefined` 오류를 유발합니다.
 
 ### 4. 원격 설정 · 피처 플래그: 타임아웃 기본값 복구
 
@@ -283,7 +316,7 @@ asyncWave(tasks, options?)
 
 ### `tasks`
 
-초기값(또는 시작 함수)과 후속 콜백 배열입니다. 전달한 원본 배열은 변경하지 않습니다.
+초기값(또는 시작 함수)과 후속 콜백 배열입니다. 전달한 원본 배열은 건드리지 않습니다.
 
 - **`tasks[0]`**: 일반 값, `Promise`, thenable, 동기 함수, `async` 함수 중 하나를 넘깁니다. 함수면 호출해 결과를 기다립니다.
 - **`tasks[1..]`**: 함수만 허용합니다. 함수가 아닌 값을 넣으면 `TypeError`로 거부합니다.
@@ -312,7 +345,7 @@ asyncWave(tasks, options?)
 | 타임아웃 시 `fetch` 연결까지 중단 | `fetch`에 `AbortSignal.timeout(ms)` + `asyncWave`에 `timeout` 전달 |
 | 수동 취소와 타임아웃 모두 소켓까지 중단 | `AbortController` `signal`을 양쪽에 공유하고 `onSettled`에서 `if (error) controller.abort()` 호출 |
 
-> **팁 (Node 20+ · 최신 브라우저)**: `const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])`를 만들어 `fetch`와 `asyncWave`에 같이 넘기면 `onSettled`에서 `controller.abort()`를 따로 호출하지 않아도 됩니다.
+> **팁 (Node 20+ · 최신 브라우저)**: `fetch()`에는 `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])`를 넘기고, `asyncWave`에는 `signal: controller.signal`과 `timeout: 5000`을 따로 넘기세요. 수동 취소는 `onAbort`로, 타임아웃은 `onError`로 깔끔하게 갈리면서도 두 경우 모두 `onSettled`의 `controller.abort()` 없이 `fetch`가 스스로 종료합니다.
 
 ### `AsyncWaveErrorContext`
 
@@ -328,12 +361,13 @@ interface AsyncWaveErrorContext {
 }
 ```
 
-### 자주 놓치는 4가지
+### 자주 놓치는 5가지
 
 1. **`onError`와 `onAbort`는 기본적으로 거부 상태를 흡수합니다**: 예외를 다시 던지지 않고 그냥 반환하면(`undefined` 포함) 반환 Promise가 이행 상태로 바뀝니다. 로깅만 하고 실패를 전파하려면 `throw`를 남겨야 합니다.
 2. **`onBefore` 안에서는 반환 변수 `p`를 직접 참조하지 마세요**: `const p = asyncWave(..., { onBefore: () => ... })`에서 `onBefore`는 대입 전에 동기로 실행되므로 TDZ `ReferenceError`가 납니다. 비동기로 도는 `onSuccess`, `onError`, `onAbort`, `onSettled` 안에서는 `p` 참조가 안전합니다.
-3. **`onSettled` 정리는 멱등하게 작성하세요**: 이미 `aborted`된 `signal`이나 잘못된 `timeout` 입력에서는 `onBefore`가 건너뛰어지지만 `onSettled`는 한 번 실행됩니다. 카운터 차감 대신 `setLoading(false)` 같은 멱등한 정리가 안전합니다.
-4. **네트워크 소켓을 끊으려면 `fetch`에도 `signal`을 넘기세요**: `asyncWave` 옵션에만 `signal`이나 `timeout`을 주면 후속 단계만 멈추고, 이미 출발한 HTTP 요청은 백그라운드에 남습니다.
+3. **`onSettled` 정리는 멱등하게 작성하세요**: 이미 `aborted`된 `signal`이나 잘못된 `timeout` 입력에서는 `onBefore`를 건너뛰지만 `onSettled`는 한 번 실행합니다. 카운터 차감 대신 `setLoading(false)` 같은 멱등한 정리가 안전합니다.
+4. **`onAbort`를 쓸 때는 `options.signal`에 `AbortSignal.timeout()`을 넣지 마세요**: `AbortSignal.timeout(ms)`를 `options.signal`로 넘기면 타임아웃이 `onError` 대신 `onAbort`로 들어갑니다. `AbortSignal.timeout(ms)`는 `fetch()`에만 넘기고 `asyncWave`에는 `options.timeout`을 쓰세요.
+5. **TypeScript 훅에서 `void` 외 값을 반환하는 표현식 화살표 함수는 중괄호로 감싸세요**: `onBefore`, `onSuccess`, `onAbort`, `onSettled` 반환 타입이 `void | Promise<void>`이므로 `() => log.push('x')`처럼 `number`나 `boolean`을 돌려주는 한 줄 화살표 함수를 쓰면 `tasks` 인자에 `never` 타입 오류가 납니다. `() => { log.push('x'); }`처럼 블록으로 감싸면 해결됩니다.
 
 ## AI 코딩 에이전트 지원
 
@@ -344,7 +378,7 @@ Claude Code, Cursor, Codex 같은 코딩 에이전트가 v2.1 API와 주의사�
   npx skills add jeongbaebang/async-wave
   ```
 - **`llms.txt`**: 설치된 `node_modules/async-wave/llms.txt`나 [GitHub Raw `llms.txt`](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/llms.txt)에서 요약과 핵심 링크를 읽습니다.
-- **Context7**: 루트의 [`context7.json`](./context7.json)에서 `docs/v1/`을 제외해 두어 최신 문서만 색인합니다.
+- **Context7**: 루트의 [`context7.json`](./context7.json)에서 `docs/v1/`을 제외해 최신 문서만 색인합니다.
 
 ## v2.1 변경 사항과 v1 → v2 마이그레이션
 

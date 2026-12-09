@@ -14,11 +14,11 @@
   "excludeFiles": ["README-KR.md", "LICENSE", "llms.txt"],
   "rules": [
     "Use async-wave v2.1 API: import { asyncWave } from 'async-wave'. Do not reference v1's removed PromiseCircularityError or dist/bundle.js CDN path.",
-    "onBefore enters synchronously on call (preserving UI batching and re-entrancy guards) before tasks[0] runs asynchronously; never reference the uninitialized return binding inside onBefore.",
-    "Use onAbort to handle signal cancellations separately from onError (timeout still routes to onError). Normal return from onAbort absorbs cancellation as undefined; omitting onAbort falls back to onError.",
-    "Returning any value (including undefined/void) from onError recovers the Promise and widens the return type; re-throw error inside onError to keep the Promise rejected.",
-    "onSuccess is a side-effect hook whose return value does not overwrite the pipeline result; keep onSettled cleanup idempotent because pre-aborted signals skip onBefore.",
-    "asyncWave's signal and timeout only stop the pipeline flow; pass an AbortSignal directly to fetch() and call controller.abort() on error in onSettled to abort in-flight sockets.",
-    "Avoid asyncWave for complex if/for branching, referencing multiple earlier step values, or caching/retries; use plain async/await or TanStack Query / p-retry instead."
+    "onBefore enters synchronously on call before tasks[0] runs asynchronously; never reference the uninitialized return binding inside onBefore (TDZ).",
+    "Pass AbortSignal.timeout() or AbortSignal.any() only to fetch(), and pass signal: controller.signal + timeout separately to asyncWave so timeouts route to onError instead of onAbort.",
+    "Returning any value from onError recovers the Promise and widens its return type; re-throw error inside onError (and omit onAbort in TanStack Query queryFn) when failures or aborts must reject.",
+    "Wrap non-void expressions (e.g. log.push()) in braces inside onBefore, onSuccess, onAbort, and onSettled because their void | Promise<void> return type rejects concise non-void arrows.",
+    "Commit coupled UI or store state fields atomically in Zustand (useSyncExternalStore), Vue watch, flushSync, or async hooks instead of splitting them across onSuccess and onSettled.",
+    "onSettled runs once per call even if onBefore is skipped, so keep cleanup idempotent; avoid asyncWave for complex if/for branching, caching, or retries."
   ]
 }
