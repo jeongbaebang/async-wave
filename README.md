@@ -16,6 +16,15 @@
     <a href="./docs/v2/README.md">📜 v2 Docs</a> ·
     <a href="./docs/v1/README-US.md">📜 v1 Docs</a>
   </p>
+
+  <p>
+    <a href="#install--30-second-quick-start">Quick Start</a> ·
+    <a href="#why-v3--when-to-use-vs-native">When to Use</a> ·
+    <a href="#core-concepts">Core Concepts</a> ·
+    <a href="#recipes">Recipes</a> ·
+    <a href="#api-reference">API Reference</a> ·
+    <a href="#migration-guide-v2--v3">Migration</a>
+  </p>
 </div>
 
 ## Install & 30-Second Quick Start
@@ -166,7 +175,8 @@ Because causes are tracked internally with first-writer-wins semantics, `outcome
 - `options.timeout` or runner default `timeout` → `{ status: 'timeout', error: TimeoutError, context }`
 - Thrown/rejected runtime error → `{ status: 'error', error, context }`
 
-> **Note**: Passing `AbortSignal.timeout(ms)` into `options.signal` arrives through the external `signal` path and therefore resolves as `'aborted'`. Use `options.timeout` (or `createWaveRunner({ mode, timeout })`) to classify expirations as `'timeout'`.
+> [!NOTE]
+> Passing `AbortSignal.timeout(ms)` into `options.signal` arrives through the external `signal` path and therefore resolves as `'aborted'`. Use `options.timeout` (or `createWaveRunner({ mode, timeout })`) to classify expirations as `'timeout'`.
 
 ### Minifier-Safe `scope.step(id, () => ...)` Diagnostics
 
@@ -177,6 +187,18 @@ Because causes are tracked internally with first-writer-wins semantics, `outcome
 - **Parallel & nested cancellation guard**: On abort or timeout, `stepId` is captured **only when exactly one step is active**. Cancelling while multiple parallel or nested steps are active returns `context: {}` rather than guessing an arbitrary step.
 - **Stale `'ok'` suppression**: Even if user code catches an abort/timeout in `try/catch` and returns a fallback value, `async-wave` re-checks cancellation and returns `'aborted'` or `'timeout'`.
 - **When to omit `scope.step`**: For single-step requests where `stepId` is never logged, write plain `await fetch(..., { signal: scope.signal })` directly inside the callback.
+
+> [!TIP]
+> To avoid repeating `if (!res.ok) throw ...` blocks inside multi-step `scope.step()` calls, keep a 4-line app helper:
+>
+> ```ts
+> async function fetchOk(url: string, init?: RequestInit): Promise<Response> {
+>   const res = await fetch(url, init);
+>   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+>   return res;
+> }
+> // Usage: const res = await scope.step('searchApi', () => fetchOk(url, { signal: scope.signal }));
+> ```
 
 ### Concurrency Runner State Machine (`latest` & `drop`)
 
@@ -416,7 +438,8 @@ export function LiveSearch() {
   - `abort(reason?: unknown): void`
   - `subscribe(listener: (isRunning: boolean) => void): () => void`
 
-> **TypeScript Tip**: Pass an inline literal (`createWaveRunner({ mode: 'latest' })`) or `satisfies WaveRunnerOptions` so `run()` narrows to 4-state `WaveOutcome<T>`. Annotating a variable as `const opts: WaveRunnerOptions = { mode: 'latest' }` widens `M` to `'latest' | 'drop'`, causing `run()` to distribute to `DropWaveOutcome<T>`.
+> [!IMPORTANT]
+> Pass an inline literal (`createWaveRunner({ mode: 'latest' })`) or `satisfies WaveRunnerOptions` so `run()` narrows to 4-state `WaveOutcome<T>`. Annotating a variable as `const opts: WaveRunnerOptions = { mode: 'latest' }` widens `M` to `'latest' | 'drop'`, causing `run()` to distribute to `DropWaveOutcome<T>`.
 
 ### `useWaveRunner<M>(options)` (`async-wave/react`)
 
