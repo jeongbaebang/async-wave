@@ -1,5 +1,5 @@
 // DOMException 전역 유무에 좌우되지 않게 Error에 직접 name을 붙임
-function createNamedError(
+export function createNamedError(
   message: string,
   name: 'AbortError' | 'TimeoutError',
 ): Error {
@@ -8,114 +8,208 @@ function createNamedError(
   return error;
 }
 
-// signal.reason이 비어 있는 레거시·커스텀 구현체는 기본 AbortError로 대체
+// signal.reason이 비어 있거나 getter가 throw하는 커스텀 구현체는 기본 AbortError로 대체
 export function getAbortReason(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason;
+  try {
+    if (signal.reason !== undefined) {
+      return signal.reason;
+    }
+  } catch {
+    // 커스텀/프록시 signal의 reason getter 예외로 취소가 데드락되지 않도록 기본 AbortError로 폴백
   }
   return createNamedError('The operation was aborted.', 'AbortError');
 }
 
-type CancellationSource = 'abort' | 'timeout';
+export type CancellationSource = 'abort' | 'timeout';
 
-export interface CancellationController {
-  race<T>(value: T | PromiseLike<T>): Promise<T>;
-  throwIfAborted(): void;
-  getSignalAbort(): { reason: unknown } | undefined;
-  cleanup(): void;
+export interface CancelState {
+  source: CancellationSource;
+  reason: unknown;
 }
 
-// AbortSignal과 timeout을 한 곳에서 묶어 각 단계 실행을 중단
+export interface CancellationHooks {
+  onBeforeAbort?: () => void;
+  onAfterAbort?: () => void;
+}
+
+export interface CancellationController {
+  readonly signal: AbortSignal;
+  race<T>(value: T | PromiseLike<T>): Promise<T>;
+  getCancelState(): CancelState | undefined;
+  /** 미포착 런타임 에러 종료 시 cancelState를 바꾸지 않고 내부 controller만 중단해 형제 I/O를 정리 */
+  abortScope(reason: unknown): void;
+  /** 외부 리스너·타이머·잔여 race 대기자를 모두 정리 (executeWave finally 전용) */
+  dispose(): void;
+}
+
+// 외부 AbortSignal들과 timeout을 단일 내부 AbortController로 수동 합성
 export function createCancellation(
-  signal?: AbortSignal,
+  signals: readonly (AbortSignal | undefined)[],
   timeout?: number,
+  hooks?: CancellationHooks,
+  callerName = 'asyncWave',
 ): CancellationController {
-  // 취소 조건이 없으면 프로미스나 리스너를 만들지 않고 바로 통과
-  if (!signal && timeout === undefined) {
+  const controller = new AbortController();
+  const activeSignals: AbortSignal[] = [];
+
+  for (const sig of signals) {
+    if (sig !== undefined) {
+      activeSignals.push(sig);
+    }
+  }
+
+  // 취소 조건이 없으면 타이머나 이벤트 리스너를 만들지 않고 바로 통과
+  if (activeSignals.length === 0 && timeout === undefined) {
     return {
+      signal: controller.signal,
       race: <T>(value: T | PromiseLike<T>) => Promise.resolve(value),
-      throwIfAborted: () => {},
-      getSignalAbort: () => undefined,
-      cleanup: () => {},
+      getCancelState: () => undefined,
+      abortScope(reason: unknown) {
+        if (!controller.signal.aborted) {
+          controller.abort(reason);
+        }
+      },
+      dispose: () => {},
     };
   }
 
-  let aborted = false;
-  let cancelSource: CancellationSource | undefined;
-  let abortReason: unknown;
-  let cancelReject: ((reason?: unknown) => void) | undefined;
+  let cancelState: CancelState | undefined;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  let onAbortListener: (() => void) | undefined;
+  const waiters = new Set<(reason: unknown) => void>();
+  const registeredListeners: Array<{
+    signal: AbortSignal;
+    listener: () => void;
+  }> = [];
 
-  const cancelPromise = new Promise<never>((_resolve, reject) => {
-    cancelReject = reject;
-  });
-  // 경합 전에 취소될 때 unhandledRejection 방지
-  cancelPromise.catch(() => {});
-
-  // abort와 timeout이 겹쳐도 먼저 들어온 취소 사유 하나만 유지
-  const triggerCancel = (reason: unknown, source: CancellationSource) => {
-    if (aborted) {
-      return;
+  // 외부 리스너와 타이머만 해제(waiters는 알림 전 비우면 데드락이므로 여기서 건드리지 않음)
+  const cleanup = () => {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+      timeoutId = undefined;
     }
-    aborted = true;
-    cancelSource = source;
-    abortReason = reason;
-    cancelReject?.(reason);
+    const entries = registeredListeners.splice(0);
+    for (const { signal, listener } of entries) {
+      try {
+        signal.removeEventListener('abort', listener);
+      } catch {
+        // 커스텀/프록시 signal의 removeEventListener 예외가 finally 정산이나 triggerCancel을 끊지 않도록 격리
+      }
+    }
   };
 
-  if (signal) {
-    onAbortListener = () => {
-      triggerCancel(getAbortReason(signal), 'abort');
-    };
-    signal.addEventListener('abort', onAbortListener, { once: true });
+  // abort와 timeout이 겹쳐도 먼저 발생한 원인 1회만 확정(first-writer-wins)
+  const triggerCancel = (reason: unknown, source: CancellationSource) => {
+    if (cancelState !== undefined) {
+      return;
+    }
+    cancelState = { source, reason };
+    cleanup();
+    hooks?.onBeforeAbort?.();
+    try {
+      controller.abort(reason);
+    } finally {
+      hooks?.onAfterAbort?.();
+      for (const notify of [...waiters]) {
+        notify(reason);
+      }
+      waiters.clear();
+    }
+  };
+
+  for (const sig of activeSignals) {
+    if (sig.aborted) {
+      triggerCancel(getAbortReason(sig), 'abort');
+      break;
+    }
   }
 
-  if (timeout !== undefined) {
-    timeoutId = setTimeout(() => {
-      triggerCancel(
-        createNamedError(
-          `asyncWave timed out after ${timeout}ms.`,
-          'TimeoutError',
-        ),
-        'timeout',
-      );
-    }, timeout);
+  if (cancelState === undefined) {
+    try {
+      for (const sig of activeSignals) {
+        const listener = () => {
+          triggerCancel(getAbortReason(sig), 'abort');
+        };
+        sig.addEventListener('abort', listener, { once: true });
+        registeredListeners.push({ signal: sig, listener });
+      }
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+
+    if (timeout !== undefined) {
+      timeoutId = setTimeout(() => {
+        triggerCancel(
+          createNamedError(
+            `${callerName} timed out after ${timeout}ms.`,
+            'TimeoutError',
+          ),
+          'timeout',
+        );
+      }, timeout);
+    }
   }
+
+  const getCancelState = (): CancelState | undefined => cancelState;
 
   return {
-    async race<T>(value: T | PromiseLike<T>): Promise<T> {
-      if (aborted) {
-        throw abortReason;
+    signal: controller.signal,
+    race<T>(value: T | PromiseLike<T>): Promise<T> {
+      const preCancel = getCancelState();
+      if (preCancel !== undefined) {
+        Promise.resolve(value).catch(() => {});
+        return Promise.reject(preCancel.reason);
       }
 
-      const promise = Promise.resolve(value);
-      // 취소 후 느린 단계가 뒤늦게 reject돼도 unhandledRejection 방지
-      promise.catch(() => {});
+      return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = (reason: unknown) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          reject(reason);
+        };
 
-      const resolved = await Promise.race([promise, cancelPromise]);
-      // 같은 틱에서 완료와 취소가 겹치면 완료값 대신 취소 사유를 던짐
-      if (aborted) {
-        throw abortReason;
-      }
-      return resolved;
+        waiters.add(onAbort);
+
+        Promise.resolve(value).then(
+          (resolved) => {
+            waiters.delete(onAbort);
+            if (settled) {
+              return;
+            }
+            settled = true;
+            // 같은 틱에서 완료와 취소가 겹치면 완료값 대신 취소 사유를 던짐
+            const postCancel = getCancelState();
+            if (postCancel !== undefined) {
+              reject(postCancel.reason);
+              return;
+            }
+            resolve(resolved);
+          },
+          (error) => {
+            waiters.delete(onAbort);
+            if (settled) {
+              return;
+            }
+            settled = true;
+            reject(error);
+          },
+        );
+      });
     },
-    throwIfAborted() {
-      if (aborted) {
-        throw abortReason;
+    getCancelState,
+    abortScope(reason: unknown) {
+      // 먼저 외부 리스너·타이머를 제거해 scope.signal 리스너의 재진입 abort가 cancelState를 오염시키지 않게 함
+      cleanup();
+      if (!controller.signal.aborted) {
+        controller.abort(reason);
       }
     },
-    getSignalAbort: () =>
-      cancelSource === 'abort' ? { reason: abortReason } : undefined,
-    cleanup() {
-      if (timeoutId !== undefined) {
-        clearTimeout(timeoutId);
-        timeoutId = undefined;
-      }
-      if (signal && onAbortListener) {
-        signal.removeEventListener('abort', onAbortListener);
-        onAbortListener = undefined;
-      }
+    dispose() {
+      cleanup();
+      waiters.clear();
     },
   };
 }

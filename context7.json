@@ -1,10 +1,12 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "async-wave",
-  "description": "Zero-dependency TypeScript/JavaScript sequential Promise pipeline with synchronous onBefore entry, onSuccess, onError, onAbort, onSettled, AbortSignal cancellation, timeout, and step diagnostics.",
+  "description": "Zero-dependency TypeScript/JavaScript scoped async runner (Node >= 22) with composite AbortSignal cancellation, timeouts, latest/drop concurrency control, minifier-safe step diagnostics, non-throwing outcome unions, and optional React hook.",
   "excludeFolders": [
     "docs/v1",
+    "docs/v2",
     "src",
+    "types",
     "dist",
     "coverage",
     "assets",
@@ -13,12 +15,12 @@
   ],
   "excludeFiles": ["README-KR.md", "LICENSE", "llms.txt"],
   "rules": [
-    "Use async-wave v2.1 API: import { asyncWave } from 'async-wave'. Do not reference v1's removed PromiseCircularityError or dist/bundle.js CDN path.",
-    "onBefore enters synchronously on call before tasks[0] runs asynchronously; never reference the uninitialized return binding inside onBefore (TDZ).",
-    "Pass AbortSignal.timeout() or AbortSignal.any() only to fetch(), and pass signal: controller.signal + timeout separately to asyncWave so timeouts route to onError instead of onAbort.",
-    "Returning any value from onError recovers the Promise and widens its return type; re-throw error inside onError (and omit onAbort in TanStack Query queryFn) when failures or aborts must reject.",
-    "Wrap non-void expressions (e.g. log.push()) in braces inside onBefore, onSuccess, onAbort, and onSettled because their void | Promise<void> return type rejects concise non-void arrows.",
-    "Commit coupled UI or store state fields atomically in Zustand (useSyncExternalStore), Vue watch, flushSync, or async hooks instead of splitting them across onSuccess and onSettled.",
-    "onSettled runs once per call even if onBefore is skipped, so keep cleanup idempotent; avoid asyncWave for complex if/for branching, caching, or retries."
+    "Use async-wave v3 API: asyncWave(fn, options), createWaveRunner({ mode, timeout }), and async-wave/react useWaveRunner({ mode }). Never use removed v2 tasks[] tuples, lifecycle hooks, or UMD.",
+    "Pass scope.signal to fetch() or cancellable I/O, and place `if (!res.ok) throw` inside 0-argument scope.step('stepId', async () => ...) so HTTP errors preserve stepId.",
+    "Subscribe to runner loading edges with runner.subscribe((isRunning) => ...); bind module-shared runners in React with 1-line useSyncExternalStore(runner.subscribe, () => runner.isRunning, () => false).",
+    "In async-wave/react, pass only { mode } to useWaveRunner({ mode }) (passing timeout throws TypeError); pass timeout per call via run(fn, { timeout }) with 0 < timeout <= 2147483647.",
+    "asyncWave and runner.run never reject; use native AbortSignal.any for single-fetch timeouts, toast.loading + outcome.status for toasts, and a 4-line throwing bridge only when multi-step stepId logging is needed in TanStack Query.",
+    "Pass an inline literal ({ mode: 'latest' }) or `satisfies WaveRunnerOptions` to createWaveRunner so TypeScript narrows latest-mode runs to 4-state WaveOutcome<T> instead of DropWaveOutcome<T>.",
+    "Uncaught runtime errors abort scope.signal to clean up sibling Promise.all I/O while keeping status: 'error' (status: 'ok' never aborts scope.signal); primitive throws and parallel/nested cancellations return context: {}."
   ]
 }
