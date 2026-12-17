@@ -1,14 +1,12 @@
 export type {
-  AsyncWaveErrorContext,
-  AsyncWaveErrorPhase,
-  AsyncWaveOptions,
-  DynamicTaskList,
-  OnAbort,
-  OnBefore,
-  OnError,
-  OnSettled,
-  OnSuccess,
-  PipelineStep,
-  ResolveInitial,
+  DropWaveOutcome,
+  WaveErrorContext,
+  WaveOptions,
+  WaveOutcome,
+  WaveRunner,
+  WaveRunnerMode,
+  WaveRunnerOptions,
+  WaveRunningListener,
+  WaveScope,
 } from './@types';
-export { asyncWave } from './core';
+export { asyncWave, createWaveRunner } from './core';

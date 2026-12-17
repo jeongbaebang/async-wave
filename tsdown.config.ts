@@ -1,30 +1,25 @@
 import { defineConfig } from 'tsdown';
 
-export default defineConfig([
-  {
-    entry: ['src/index.ts'],
-    format: ['esm', 'cjs'],
-    target: 'es2020',
-    platform: 'neutral',
-    fixedExtension: true,
-    dts: true,
-    sourcemap: true,
-    clean: true,
+export default defineConfig({
+  entry: {
+    index: 'src/index.ts',
+    react: 'src/react.ts',
   },
-  {
-    entry: { index: 'src/umd.ts' },
-    format: ['umd'],
-    globalName: 'asyncWave',
-    outputOptions: {
-      exports: 'default',
-    },
-    target: 'es2020',
-    platform: 'browser',
-    minify: true,
-    sourcemap: true,
-    dts: false,
-    clean: false,
-    publint: true,
-    attw: true,
+  format: ['esm', 'cjs'],
+  target: 'es2022',
+  platform: 'neutral',
+  fixedExtension: true,
+  dts: true,
+  sourcemap: true,
+  clean: true,
+  deps: {
+    neverBundle: ['react'],
   },
-]);
+  banner: ({ fileName }) =>
+    fileName.startsWith('react.') ? { js: "'use client';" } : undefined,
+  publint: true,
+  attw: {
+    profile: 'node16',
+    level: 'error',
+  },
+});

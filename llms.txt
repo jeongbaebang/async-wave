@@ -1,46 +1,43 @@
 # async-wave
 
-> Zero-dependency TypeScript/JavaScript utility (`~1.6 kB` UMD gzip) that runs an initial value and sequential callbacks as a single native `Promise` pipeline with synchronous `onBefore` entry, `onSuccess`, `onError`, `onAbort`, `onSettled`, `AbortSignal` cancellation, `timeout`, and step diagnostics.
+> Zero-dependency TypeScript/JavaScript scoped async runner (`~3.3 kB` core ESM gzip) with a composite `AbortSignal`, timeouts, `latest`/`drop` concurrency control, minifier-safe `scope.step(id, fn)` diagnostics, non-throwing discriminated outcomes, and an optional `async-wave/react` hook.
 
-Requires `Node.js >= 18`. Install with `npm install async-wave` (or `pnpm add async-wave`).
+Requires `Node.js >= 22`. Ships ESM and CJS (`async-wave`, `async-wave/react`); UMD was removed in v3. Install with `pnpm add async-wave` or `npm install async-wave`.
 
 ```ts
-import { asyncWave } from 'async-wave';
+import { asyncWave, createWaveRunner } from 'async-wave';
 
-const controller = new AbortController();
-const result = await asyncWave([() => fetch(url, { signal: controller.signal }), parseJson], {
-  signal: controller.signal,
-  timeout: 5000,
-  onBefore: () => setLoading(true),
-  onSuccess: (data) => setData(data),
-  onError: (err, { phase, stepIndex, stepName }) => {
-    reportError({ phase, stepIndex, stepName, err });
-    throw err;
+const outcome = await asyncWave(
+  async (scope) => {
+    const res = await scope.step('fetchUser', async () => {
+      const r = await fetch(`/api/users/${id}`, { signal: scope.signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r;
+    });
+    return scope.step('parseJson', () => res.json() as Promise<User>);
   },
-  onAbort: () => {},
-  onSettled: (_data, err) => {
-    if (err) controller.abort();
-    setLoading(false);
-  },
-});
+  { signal: externalController.signal, timeout: 5000 },
+);
+
+const searchRunner = createWaveRunner({ mode: 'latest', timeout: 5000 });
+const unsubscribe = searchRunner.subscribe((isRunning) => setSpinner(isRunning));
 ```
 
-- `tasks`: initial value/Promise/thenable/function at `tasks[0]` followed by function steps (`tasks[1..]`); never mutated, `[]` resolves `undefined`, infers up to 10 tuple steps (use `asyncWave<R>(tasks)` beyond 10).
-- `onBefore`: sync or async; runs synchronously on call (preserving UI batching and re-entrancy guards) before the microtask yield—avoid referencing the uninitialized return binding (`const p = asyncWave(...)`) inside `onBefore` (TDZ).
-- `onSuccess`: side-effect hook; re-checks cancellation right before invocation, awaits returned Promises, and ignores return values.
-- `onError(err, ctx)` & `onAbort(reason, ctx)`: `signal` aborts route to `onAbort` (normal return resolves `undefined`); `options.timeout` (`TimeoutError`) and runtime errors route to `onError` (returning any value recovers; `throw` keeps rejected). Omit `onAbort` in TanStack Query `queryFn` and re-throw in `onError` when failures must propagate.
-- `AbortSignal.timeout()` & `fetch`: `options.signal` and `options.timeout` stop pipeline flow only; pass `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` to `fetch()`, and keep `signal: controller.signal` + `timeout: 5000` separate on `asyncWave`.
-- `onSettled(data, err)`: runs once per call with `(data, undefined)` or `(undefined, originalErrorOrReason)`; keep cleanup idempotent.
-- TypeScript & state atomicity: wrap non-`void` hook bodies (e.g. `() => { log.push('x'); }`) in braces; commit coupled fields atomically in Zustand/Vue/`async` hooks instead of relying on cross-hook batching.
-- v1 → v2 breaking changes: `PromiseCircularityError` removed; `onSuccess` return ignored; `onBefore` sync entry; `onSettled(data, error)` awaited; `lodash.clonedeep` removed; CDN bundle moved to `dist/index.umd.js`.
+- **Non-throwing discriminated outcomes**: `asyncWave` and `latest` runners return `WaveOutcome<T>` (`ok` | `aborted` | `timeout` | `error`); `drop` runners return `DropWaveOutcome<T>` (adds `dropped`). Pass literal `{ mode: 'latest' }` or `satisfies WaveRunnerOptions` to preserve 4-state narrowing.
+- **Composite `scope.signal` & cause separation**: Aborts on external `signal`, `runner.abort()`, `latest` superseding, `timeout` (`(0, 2_147_483_647]` ms), or uncaught runtime error (cleaning up sibling `Promise.all` I/O while keeping `status: 'error'`; `status: 'ok'` leaves `scope.signal` open). Supports cross-realm `AbortSignal`s and `PromiseLike` thenables.
+- **Minifier-safe `scope.step(id, () => ...)`**: 0-argument callback; put `if (!res.ok) throw` inside the step so HTTP errors retain `stepId`. Tags object/function errors via `WeakMap`; primitive throws and parallel/nested cancellations return `context: {}`.
+- **Concurrency runner & React subpath**: `createWaveRunner({ mode, timeout })` exposes `isRunning`, `run`, `abort`, and `subscribe` (edge-only, isolated per listener, synchronous unlock on `abort`/external `signal`/`timeout`). `async-wave/react` exports `useWaveRunner({ mode })` (`'use client'`, SSR-safe `useSyncExternalStore`, unmount `abort()`, core type re-exports including `WaveRunner`; `timeout` belongs on `run(fn, { timeout })`). Module-shared runners bind in React via 1-line `useSyncExternalStore(runner.subscribe, () => runner.isRunning, () => false)`.
+- **Native-Wins boundary**: Use native `AbortSignal.any([signal, AbortSignal.timeout(ms)])` for single-request timeouts; use TanStack Query/`ky`/`p-retry` for caching and retries.
 
 ## Docs
 
-- [README (v2.1 Full Guide & API)](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/README.md): Diátaxis guide covering Quick Start, Non-Goals, execution/routing model, React/TanStack Query recipes, API reference, and pitfalls.
-- [Agent Skill (SKILL.md)](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/skills/async-wave/SKILL.md): Coding-agent playbook covering when to use or avoid `asyncWave`, pitfall checks, and v1-to-v2 migration rules.
-- [TypeScript Types](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/src/@types/index.ts): Exported option and diagnostic types with JSDoc.
+- [README (v3 Full Guide & API)](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/README.md): Quick Start, native vs `async-wave` comparison, core concepts, recipes, API reference, and v2-to-v3 migration guide.
+- [Agent Skill (SKILL.md)](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/skills/async-wave/SKILL.md): Coding-agent playbook covering Native-Wins criteria, canonical v3 patterns, pitfall checks, and v2-to-v3 migration.
+- [TypeScript Types](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/src/@types/index.ts): Exported v3 core types with JSDoc.
+- [React Hook Source](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/src/react.ts): `async-wave/react` `useWaveRunner` implementation and types.
 
 ## Optional
 
-- [Korean README](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/README-KR.md): Korean version of the v2.1 README.
-- [Legacy v1.x Docs](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/docs/v1/README-US.md): Historical v1.x reference only — do not use for v2 projects.
+- [Korean README](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/README-KR.md): Korean version of the v3 README.
+- [Legacy v2.x Docs](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/docs/v2/README.md): Historical v2.1.1 reference only — do not use for v3 projects.
+- [Legacy v1.x Docs](https://raw.githubusercontent.com/jeongbaebang/async-wave/main/docs/v1/README-US.md): Historical v1.x reference only — do not use for v3 projects.
