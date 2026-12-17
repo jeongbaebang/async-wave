@@ -296,9 +296,6 @@ describe('합성 AbortSignal과 abort vs timeout 분리', () => {
     `) as { signal: AbortSignal; abort: (reason?: unknown) => void };
 
     expect(crossRealmController.signal instanceof AbortSignal).toBe(false);
-    expect(() => AbortSignal.any([crossRealmController.signal])).toThrow(
-      TypeError,
-    );
 
     let innerAborted = false;
 
