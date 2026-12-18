@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "async-wave",
-  "description": "Zero-dependency TypeScript/JavaScript scoped async runner (Node >= 22) with composite AbortSignal cancellation, timeouts, latest/drop concurrency control, minifier-safe step diagnostics, non-throwing outcome unions, and optional React hook.",
+  "description": "Zero-dependency TypeScript/JavaScript async runner (Node >= 22) built for race conditions, cancellation, and timeout control with latest/drop concurrency, composite AbortSignal, minifier-safe step diagnostics, non-throwing outcomes, and optional React hook.",
   "excludeFolders": [
     "docs/v1",
     "docs/v2",
@@ -15,12 +15,11 @@
   ],
   "excludeFiles": ["README-KR.md", "LICENSE", "llms.txt"],
   "rules": [
-    "Use async-wave v3 API: asyncWave(fn, options), createWaveRunner({ mode, timeout }), and async-wave/react useWaveRunner({ mode }). Never use removed v2 tasks[] tuples, lifecycle hooks, or UMD.",
-    "Pass scope.signal to fetch() or cancellable I/O, and place `if (!res.ok) throw` inside 0-argument scope.step('stepId', async () => ...) so HTTP errors preserve stepId.",
-    "Subscribe to runner loading edges with runner.subscribe((isRunning) => ...); bind module-shared runners in React with 1-line useSyncExternalStore(runner.subscribe, () => runner.isRunning, () => false).",
-    "In async-wave/react, pass only { mode } to useWaveRunner({ mode }) (passing timeout throws TypeError); pass timeout per call via run(fn, { timeout }) with 0 < timeout <= 2147483647.",
-    "asyncWave and runner.run never reject; use native AbortSignal.any for single-fetch timeouts, toast.loading + outcome.status for toasts, and a 4-line throwing bridge only when multi-step stepId logging is needed in TanStack Query.",
-    "Pass an inline literal ({ mode: 'latest' }) or `satisfies WaveRunnerOptions` to createWaveRunner so TypeScript narrows latest-mode runs to 4-state WaveOutcome<T> instead of DropWaveOutcome<T>.",
-    "Uncaught runtime errors abort scope.signal to clean up sibling Promise.all I/O while keeping status: 'error' (status: 'ok' never aborts scope.signal); primitive throws and parallel/nested cancellations return context: {}."
+    "Use async-wave v3 APIs: createWaveRunner({ mode, timeout }), useWaveRunner({ mode }) from async-wave/react, and asyncWave(fn, options). Never use removed v2 tasks[], lifecycle hooks, or UMD.",
+    "Pass scope.signal to fetch() or cancellable I/O, and place `if (!res.ok) throw` inside 0-arg scope.step('id', () => ...) so HTTP errors preserve stepId.",
+    "Pass only { mode } to useWaveRunner({ mode }) (passing timeout throws TypeError); pass timeout (0 < ms <= 2147483647) per call via run(fn, { timeout }).",
+    "Pass inline literal { mode: 'latest' } or `satisfies WaveRunnerOptions` to createWaveRunner so latest runs narrow to 4-state WaveOutcome<T>.",
+    "asyncWave and runner.run never reject: use native AbortSignal.any for single-fetch timeouts, and sync shared module runners via runner.subscribe into a global store.",
+    "Uncaught errors abort scope.signal (cleaning up sibling Promise.all I/O) while keeping status: 'error'; status: 'ok' leaves scope.signal open, and primitive throws or parallel cancels return context: {}."
   ]
 }

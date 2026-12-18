@@ -5,6 +5,7 @@ import {
   StrictMode,
   useEffect,
   useLayoutEffect,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -172,6 +173,94 @@ function LayoutEffectRunner({
     });
   }, [run, onDeferred, onOutcome]);
   return <span>{isRunning ? 'busy' : 'idle'}</span>;
+}
+
+interface TearingFrame {
+  isRunning: boolean;
+  count: number;
+  hasSearched: boolean;
+}
+
+function TearingProbe({
+  twoHop = false,
+  onFrame,
+  onReady,
+}: {
+  twoHop?: boolean;
+  onFrame: (frame: TearingFrame) => void;
+  onReady: (api: {
+    search: (
+      deferred: ReturnType<typeof createDeferred<string[]>>,
+    ) => Promise<void>;
+    reset: () => void;
+  }) => void;
+}) {
+  const [items, setItems] = useState<string[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
+  const { run, abort, isRunning } = useWaveRunner({ mode: 'latest' });
+
+  onFrame({ isRunning, count: items.length, hasSearched });
+
+  const innerRun = async (
+    deferred: ReturnType<typeof createDeferred<string[]>>,
+  ) => run(() => deferred.promise);
+
+  onReady({
+    search: async (deferred) => {
+      const outcome = twoHop
+        ? await innerRun(deferred)
+        : await run(() => deferred.promise);
+      if (outcome.status === 'aborted') return;
+      setItems(outcome.status === 'ok' ? outcome.data : []);
+      setHasSearched(true);
+    },
+    reset: () => {
+      abort();
+      setItems([]);
+      setHasSearched(false);
+    },
+  });
+
+  return <span>{`${isRunning}:${items.length}:${hasSearched}`}</span>;
+}
+
+function DebounceHandoffProbe({
+  onFrame,
+  onReady,
+}: {
+  onFrame: (frame: {
+    isSearching: boolean;
+    isDebouncing: boolean;
+    isRunning: boolean;
+  }) => void;
+  onReady: (api: {
+    startDebounce: () => void;
+    handoffToRun: (
+      deferred: ReturnType<typeof createDeferred<string>>,
+    ) => Promise<void>;
+  }) => void;
+}) {
+  const [isDebouncing, setIsDebouncing] = useState(false);
+  const { run, isRunning } = useWaveRunner({ mode: 'latest' });
+
+  onFrame({
+    isSearching: isDebouncing || isRunning,
+    isDebouncing,
+    isRunning,
+  });
+
+  onReady({
+    startDebounce: () => {
+      setIsDebouncing(true);
+    },
+    handoffToRun: async (deferred) => {
+      // 동기 notify(true) 덕분에 setIsDebouncing(false)와 한 렌더로 묶여 깜빡임이 없음
+      setIsDebouncing(false);
+      await run(() => deferred.promise);
+    },
+  });
+
+  return <span>{isDebouncing || isRunning ? 'searching' : 'idle'}</span>;
 }
 
 afterEach(() => {
@@ -649,5 +738,123 @@ describe('async-wave/react useWaveRunner', () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  test('await run() 이후 useState 갱신(1-hop 및 2-hop async 래퍼)에서 isRunning: false 선행 tearing이 발생하지 않는다', async () => {
+    const actGlobal = globalThis as typeof globalThis & {
+      IS_REACT_ACT_ENVIRONMENT?: boolean;
+    };
+    const prevActEnv = actGlobal.IS_REACT_ACT_ENVIRONMENT;
+    // 실제 브라우저 React 19 스케줄러 배칭(act 강제 플러시 배제) 검증
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+
+    try {
+      for (const twoHop of [false, true]) {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+
+        const frames: TearingFrame[] = [];
+        let api!: {
+          search: (
+            deferred: ReturnType<typeof createDeferred<string[]>>,
+          ) => Promise<void>;
+          reset: () => void;
+        };
+
+        root.render(
+          <TearingProbe
+            twoHop={twoHop}
+            onFrame={(f) => {
+              frames.push(f);
+            }}
+            onReady={(a) => {
+              api = a;
+            }}
+          />,
+        );
+        await new Promise((r) => setTimeout(r, 20));
+
+        const deferred = createDeferred<string[]>();
+        const pending = api.search(deferred);
+        await new Promise((r) => setTimeout(r, 20));
+
+        deferred.resolve(['item-1', 'item-2']);
+        await pending;
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(frames).toEqual([
+          { isRunning: false, count: 0, hasSearched: false },
+          { isRunning: true, count: 0, hasSearched: false },
+          { isRunning: false, count: 2, hasSearched: true },
+        ]);
+
+        root.unmount();
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    } finally {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
+  });
+
+  test('디바운스 핸드오프(setIsDebouncing(false); run())에서 isSearching 깜빡임이 발생하지 않는다', async () => {
+    const actGlobal = globalThis as typeof globalThis & {
+      IS_REACT_ACT_ENVIRONMENT?: boolean;
+    };
+    const prevActEnv = actGlobal.IS_REACT_ACT_ENVIRONMENT;
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      const frames: Array<{
+        isSearching: boolean;
+        isDebouncing: boolean;
+        isRunning: boolean;
+      }> = [];
+      let api!: {
+        startDebounce: () => void;
+        handoffToRun: (
+          deferred: ReturnType<typeof createDeferred<string>>,
+        ) => Promise<void>;
+      };
+
+      root.render(
+        <DebounceHandoffProbe
+          onFrame={(f) => {
+            frames.push(f);
+          }}
+          onReady={(a) => {
+            api = a;
+          }}
+        />,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      api.startDebounce();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const deferred = createDeferred<string>();
+      const pending = api.handoffToRun(deferred);
+      await new Promise((r) => setTimeout(r, 20));
+
+      deferred.resolve('ok');
+      await pending;
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(frames).toEqual([
+        { isSearching: false, isDebouncing: false, isRunning: false },
+        { isSearching: true, isDebouncing: true, isRunning: false },
+        { isSearching: true, isDebouncing: false, isRunning: true },
+        { isSearching: false, isDebouncing: false, isRunning: false },
+      ]);
+
+      root.unmount();
+      await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
   });
 });
