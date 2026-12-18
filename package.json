@@ -1,7 +1,7 @@
 {
   "name": "async-wave",
-  "version": "3.0.0",
-  "description": "Zero-dependency scoped async runner with composite AbortSignal cancellation, timeouts, latest/drop concurrency control, minifier-safe step diagnostics, and optional React hook.",
+  "version": "3.0.1",
+  "description": "Zero-dependency async runner built for race conditions, cancellation, and timeout control with latest/drop concurrency, composite AbortSignal, step diagnostics, and optional React hook.",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
@@ -69,6 +69,7 @@
     "async",
     "async-await",
     "concurrency",
+    "race-condition",
     "abortsignal",
     "abortcontroller",
     "timeout",

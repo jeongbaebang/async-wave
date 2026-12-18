@@ -93,7 +93,7 @@ describe('빌드 패키지 호환성 스모크 테스트 (v3)', () => {
     expect(JSON.parse(cjsOutput.trim())).toEqual({
       keys: ['asyncWave', 'createWaveRunner'],
       out: { status: 'ok', data: 20 },
-      version: '3.0.0',
+      version: '3.0.1',
     });
   });
 
@@ -196,7 +196,7 @@ describe('빌드 패키지 호환성 스모크 테스트 (v3)', () => {
       devDependencies?: Record<string, string>;
     };
 
-    expect(pkg.version).toBe('3.0.0');
+    expect(pkg.version).toBe('3.0.1');
     expect(pkg.engines?.node).toBe('>=22');
     expect(pkg.unpkg).toBeUndefined();
     expect(pkg.jsdelivr).toBeUndefined();

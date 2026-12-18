@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   DropWaveOutcome,
   WaveErrorContext,
@@ -47,8 +41,6 @@ export interface UseWaveRunnerResult<
   readonly isRunning: boolean;
 }
 
-const getServerSnapshot = () => false;
-
 function validateHookOptions<M extends WaveRunnerMode>(
   options: unknown,
 ): { mode: M } {
@@ -67,7 +59,8 @@ function validateHookOptions<M extends WaveRunnerMode>(
 
 /**
  * React hook that binds a {@link WaveRunner} to component lifecycle:
- * subscribes to `isRunning` via `useSyncExternalStore` (SSR-safe) and aborts in-flight work on unmount.
+ * tracks `isRunning` via `useState` (same React lane as consumer `setState`, preventing tearing after `await run()`)
+ * and aborts in-flight work on unmount.
  */
 export function useWaveRunner<M extends WaveRunnerMode>(
   options: UseWaveRunnerOptions<M>,
@@ -75,21 +68,13 @@ export function useWaveRunner<M extends WaveRunnerMode>(
   const [runner] = useState(() =>
     createWaveRunner(validateHookOptions<M>(options)),
   );
-
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => runner.subscribe(() => onStoreChange()),
-    [runner],
-  );
-  const getSnapshot = useCallback(() => runner.isRunning, [runner]);
-
-  const isRunning = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getServerSnapshot,
-  );
+  const [isRunning, setIsRunning] = useState(false);
 
   useEffect(() => {
+    setIsRunning(runner.isRunning);
+    const unsubscribe = runner.subscribe(setIsRunning);
     return () => {
+      unsubscribe();
       runner.abort();
     };
   }, [runner]);

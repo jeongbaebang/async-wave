@@ -537,4 +537,32 @@ describe('Pre-flight 4단계 평가 순서(부작용 0 보장)', () => {
     }
     expect(runner.isRunning).toBe(false);
   });
+
+  test('run()은 첫 await 전에 동기로 isRunning=true와 subscribe(true)를 통지한다(디바운스 핸드오프 계약)', async () => {
+    const syncOrder: string[] = [];
+    const syncRunner = createWaveRunner({ mode: 'latest' });
+    syncRunner.subscribe((running) => {
+      syncOrder.push(`notify:${running}`);
+    });
+
+    const syncPending = syncRunner.run(async () => {
+      syncOrder.push('callback-start');
+      await Promise.resolve();
+      return 'sync-entry';
+    });
+    syncOrder.push(`after-call:${syncRunner.isRunning}`);
+
+    expect(syncOrder).toEqual([
+      'notify:true',
+      'callback-start',
+      'after-call:true',
+    ]);
+    expect(await syncPending).toEqual({ status: 'ok', data: 'sync-entry' });
+    expect(syncOrder).toEqual([
+      'notify:true',
+      'callback-start',
+      'after-call:true',
+      'notify:false',
+    ]);
+  });
 });

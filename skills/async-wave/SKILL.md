@@ -1,166 +1,124 @@
 ---
 name: async-wave
 description: >-
-  Use when writing, reviewing, or refactoring scoped async workflows with
-  async-wave v3, concurrency runners (latest/drop), async-wave/react
-  useWaveRunner, or migrating from async-wave v2 to v3. Trigger whenever a
-  project imports async-wave or async-wave/react, calls asyncWave(),
-  createWaveRunner(), or useWaveRunner(), or needs composite AbortSignal
-  cancellation, timeouts, latest/drop concurrency control, or minifier-safe
-  step diagnostics. Do not use for simple one-off fetch calls where native
-  AbortSignal.any suffices, or caching/retry setups better served by TanStack
-  Query, ky, or p-retry.
+  Write, review, or migrate async-wave v3 race-condition and cancellation
+  control (createWaveRunner, useWaveRunner, asyncWave, scope.step, WaveOutcome)
+  and v2 tasks[]. Use when a repo imports async-wave or async-wave/react, or
+  needs latest/drop concurrency with composite AbortSignal and timeouts. Do not
+  use for single-fetch timeouts (native AbortSignal.any) or caching/retries
+  (TanStack Query, ky, p-retry).
 license: MIT
 metadata:
   author: jeongbaebang
   version: "3.0"
 ---
 
-# async-wave (v3.0) Agent Playbook
+# async-wave (v3) Agent Playbook
 
-## Native-Wins Decision Criteria
+## Workflow
 
-Prefer **native JS (`async/await` + `AbortSignal.any` + `AbortSignal.timeout`)** when:
-- You only run a single `fetch()` with one timeout (including TanStack Query `queryFn: ({ signal }) => fetchUser(id, AbortSignal.any([signal, AbortSignal.timeout(5000)]))`).
-- You want standard thrown exceptions with zero helper wrappers.
-- You need caching, request deduplication, background refetching, or retries (use **TanStack Query**, **ky**, or **p-retry** instead).
+1. **Check Native-Wins first**: If the task is a single `fetch` + timeout with no concurrency policy, use native `AbortSignal.any([signal, AbortSignal.timeout(ms)])` — do not wrap with `async-wave`. For caching/dedupe/retries, use TanStack Query, `ky`, or `p-retry`.
+2. **Pick the exact API** from the decision table below.
+3. **Implement with `scope.signal` + non-throwing `outcome.status`** (never rely on `try/catch` around `asyncWave`/`runner.run` or `toast.promise`).
+4. **Verify**: Check the Hard Do-Not-Do list before finishing.
 
-Use **`async-wave` v3** when:
-- You need **`latest`** (search/filter, flicker-free loading) or **`drop`** (payment/submit rapid-click lock) concurrency control with `isRunning` subscription (`createWaveRunner` / `useWaveRunner`).
-- You want a **single composite `scope.signal`** combining external abort, runner abort, timeout, and uncaught scope failure while keeping outcome causes strictly separated (`ok` | `aborted` | `timeout` | `error` [| `dropped`]).
-- You need **minifier-safe `stepId` diagnostics** (`scope.step('id', () => ...)`) across multiple steps or `Promise.all` without mutating thrown errors or breaking `instanceof` / `Object.freeze`.
+## API Decision Table
 
-## Canonical v3 Patterns
+| Requirement | Choose | Outcome Type |
+| --- | --- | --- |
+| Search/filter race control (cancel previous, zero spinner flicker) | `createWaveRunner({ mode: 'latest', timeout? })` | `WaveOutcome<T>` (4-state) |
+| Duplicate submit/payment click lock (same-tick drop) | `createWaveRunner({ mode: 'drop', timeout? })` | `DropWaveOutcome<T>` (5-state) |
+| Component-scoped `latest`/`drop` + unmount abort in React 19 | `useWaveRunner({ mode })` from `async-wave/react` | `WaveOutcome<T>` or `DropWaveOutcome<T>` |
+| One-off abort vs. timeout separation + multi-step `stepId` | `asyncWave(fn, { signal?, timeout? })` | `WaveOutcome<T>` (4-state) |
+| Single `fetch` + timeout only | Native `AbortSignal.any` + `AbortSignal.timeout` | Standard Promise |
 
-### 1. Multi-step scoped run (`asyncWave`)
+## Minimal Skeletons
 
-```ts
-import { asyncWave } from 'async-wave';
-
-const outcome = await asyncWave(
-  async (scope) => {
-    const res = await scope.step('fetchUser', async () => {
-      const r = await fetch(`/api/users/${id}`, { signal: scope.signal });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return r;
-    });
-    return scope.step('parseJson', () => res.json() as Promise<User>);
-  },
-  { signal: externalSignal, timeout: 5000 },
-);
-
-switch (outcome.status) {
-  case 'ok':
-    renderUser(outcome.data);
-    break;
-  case 'aborted':
-    break;
-  case 'timeout':
-    reportTimeout(outcome.context.stepId, outcome.error);
-    break;
-  case 'error':
-    reportError(outcome.context.stepId, outcome.error);
-    break;
-}
-```
-
-### 2. Framework-agnostic concurrency runner (`createWaveRunner`) & React binding
+### 1. Race-condition control (`createWaveRunner` `latest` / `drop`)
 
 ```ts
-import { useSyncExternalStore } from 'react';
 import { createWaveRunner } from 'async-wave';
 
-export const searchRunner = createWaveRunner({ mode: 'latest', timeout: 5000 });
+const searchRunner = createWaveRunner({ mode: 'latest', timeout: 5000 });
+searchRunner.subscribe((isRunning) => setSpinner(isRunning));
 
-// Vanilla listener
-const unsubscribe = searchRunner.subscribe((isRunning) => {
-  spinner.hidden = !isRunning;
+const outcome = await searchRunner.run(async (scope) => {
+  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: scope.signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json() as Promise<Item[]>;
 });
-
-// React binding to a module-shared runner (1 line, SSR-safe)
-const isSearching = useSyncExternalStore(
-  searchRunner.subscribe,
-  () => searchRunner.isRunning,
-  () => false,
-);
+if (outcome.status === 'ok') renderResults(outcome.data);
+else if (outcome.status !== 'aborted') reportError(outcome.error);
 ```
 
-### 3. Component-scoped React hook (`async-wave/react`)
+### 2. React component hook (`async-wave/react`)
 
 ```tsx
 'use client';
 import { useWaveRunner } from 'async-wave/react';
 
-export function CheckoutButton() {
+export function PayButton({ orderId }: { orderId: string }) {
   const { run, isRunning } = useWaveRunner({ mode: 'drop' });
 
   const handlePay = async () => {
     const outcome = await run(
       async (scope) => {
-        const res = await fetch('/api/pay', {
-          method: 'POST',
-          signal: scope.signal,
-        });
+        const res = await fetch('/api/pay', { method: 'POST', body: JSON.stringify({ orderId }), signal: scope.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json() as Promise<Receipt>;
       },
       { timeout: 10_000 },
     );
-    if (outcome.status === 'dropped') return;
     if (outcome.status === 'ok') navigate('/receipt');
   };
 
-  return (
-    <button disabled={isRunning} onClick={handlePay}>
-      {isRunning ? 'Processing...' : 'Pay now'}
-    </button>
-  );
+  return <button disabled={isRunning} onClick={handlePay}>{isRunning ? 'Processing...' : 'Pay'}</button>;
 }
 ```
 
-### 4. Multi-step TanStack Query bridge & Toast notifications
-
-`unwrapWave` is intentionally not part of core:
+### 3. Multi-step `asyncWave` + `scope.step` (& 4-line TanStack Query bridge)
 
 ```ts
-import type { WaveOutcome } from 'async-wave';
+import { asyncWave, type WaveOutcome } from 'async-wave';
 
-// Multi-step TanStack Query mutation where stepId logging matters
-function unwrapWithLog<T>(outcome: WaveOutcome<T>): T {
-  if (outcome.status === 'ok') return outcome.data;
-  if (outcome.status !== 'aborted') {
-    reportStepFailure(outcome.context.stepId, outcome.error);
-  }
-  throw outcome.status === 'aborted' ? outcome.reason : outcome.error;
+const outcome = await asyncWave(
+  async (scope) => {
+    const user = await scope.step('fetchUser', async () => {
+      const r = await fetch(`/api/users/${id}`, { signal: scope.signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json() as Promise<User>;
+    });
+    return scope.step('fetchOrders', () => fetchOrders(user.id, scope.signal));
+  },
+  { signal: externalSignal, timeout: 5000 },
+);
+
+// Optional rejecting bridge ONLY for multi-step TanStack Query mutations
+function unwrapWithLog<T>(o: WaveOutcome<T>): T {
+  if (o.status === 'ok') return o.data;
+  if (o.status !== 'aborted') reportFailure(o.context.stepId, o.error);
+  throw o.status === 'aborted' ? o.reason : o.error;
 }
-
-// Toast notifications: guard rapid clicks before toast.loading and branch on status
-if (saveRunner.isRunning) return;
-const toastId = toast.loading('Saving...');
-const outcome = await saveRunner.run((scope) => saveProfile(formData, scope), {
-  timeout: 5000,
-});
-if (outcome.status === 'ok') toast.success('Saved', { id: toastId });
-else if (outcome.status === 'aborted' || outcome.status === 'dropped') toast.dismiss(toastId);
-else toast.error(`Save failed (${outcome.context.stepId ?? outcome.status})`, { id: toastId });
 ```
 
-## Pitfalls & Review Checklist
+## Hard Do-Not-Do & Invariants
 
-1. **Put `if (!res.ok) throw` inside `scope.step()`**: Throwing outside `scope.step()` loses `stepId`. Omit `scope.step()` entirely for single-step calls that do not inspect `stepId`.
-2. **Pass `scope.signal` to `fetch()` / cancellable I/O**: `asyncWave` races the top-level callback against cancellation to prevent hangs and `drop` deadlocks, and aborts `scope.signal` on uncaught runtime errors to clean up sibling `Promise.all` I/O (`status: 'ok'` never aborts `scope.signal`). JavaScript still cannot forcibly kill uncooperative side effects without `scope.signal`.
-3. **0-argument `scope.step(id, () => ...)`**: `step()` takes `() => T | PromiseLike<T>` (no argument) — read `scope.signal` from the outer closure.
-4. **`WeakMap` diagnostics & `{}` cases**: `stepId` is tagged via `WeakMap` only on object/function errors. Throwing primitives (`'err'`, `404`), errors outside `step()`, or cancelling while multiple parallel/nested steps are active honestly returns `context: {}`.
-5. **Preserve literal mode in `createWaveRunner`**: Passing a widened `const opts: WaveRunnerOptions = { mode: 'latest' }` widens `run()` to `DropWaveOutcome<T>`. Pass an inline literal `{ mode: 'latest' }` or `satisfies WaveRunnerOptions`.
-6. **React hook options & unmount contract**: `useWaveRunner({ mode })` fixes `mode` on mount and throws `TypeError` if `timeout` is passed — pass `timeout` (`0 < ms <= 2_147_483_647`) to `run(fn, { timeout })`. Unmount aborts in-flight work safely under React StrictMode double mount (including parent→child `useEffect` and `useLayoutEffect`), and `async-wave/react` re-exports core types including `WaveRunner`.
-7. **Pre-flight zero side effects**: Invalid `fn`/non-plain `options`/invalid `timeout`/`signal` (such as passing an `AbortController` directly) or a pre-aborted `options.signal` returns `'error'`/`'aborted'` without cancelling an active `'latest'` run or triggering `'dropped'`. Static errors in `createWaveRunner`/`useWaveRunner` throw synchronously.
-8. **Subscription isolation & synchronous unlock**: `runner.subscribe(listener)` fires only on idle ↔ busy transitions with per-listener error isolation, and unlocks synchronously on `runner.abort()`, external `signal` abort, and `timeout`.
-9. **No UMD / Node >= 22**: Do not reference `dist/index.umd.js` or `<script src="...umd.js">`. For browsers without a bundler, use `<script type="module">` with an ESM CDN (`https://esm.sh/async-wave@3`).
+1. **Always pass `scope.signal` to `fetch()`/cancellable I/O** and put `if (!res.ok) throw` **inside** 0-arg `scope.step('id', () => ...)`. Omit `scope.step()` when `stepId` is unused.
+2. **Never pass `timeout` to `useWaveRunner({ mode })`** (throws sync `TypeError`); pass `timeout` (`0 < ms <= 2_147_483_647`) to `run(fn, { timeout })`.
+3. **Never pass `AbortSignal.timeout()` as `options.signal`** if you expect `status: 'timeout'` (it yields `'aborted'`); use `options.timeout`.
+4. **Never widen `mode` in `createWaveRunner`**: pass inline `{ mode: 'latest' }` or `satisfies WaveRunnerOptions` so `latest` narrows to 4-state `WaveOutcome<T>`.
+5. **Never mix `useSyncExternalStore` with post-`await` local `useState`** for shared module runners in React — sync `runner.subscribe` into a global store instead. (`useWaveRunner` already uses internal `useState` for tearing-free batching, StrictMode-safe unmount `abort()`, and re-exports core types including `WaveRunner`.)
+6. **Toast guard**: `async-wave` never rejects — use `if (runner.isRunning) return;` before `toast.loading()` and branch on `outcome.status`.
+7. **Core invariants**:
+   - Uncaught errors abort `scope.signal` (cleaning up sibling `Promise.all` I/O) while keeping `status: 'error'`; `status: 'ok'` never aborts `scope.signal`.
+   - `WeakMap` tags object/function errors without breaking `instanceof`/`Object.freeze`; primitive throws and parallel/nested cancellations return `context: {}`.
+   - Invalid `run()` args or pre-aborted `options.signal` have zero side effects on an active run (`subscribe` fires `true` synchronously before first `await`, isolates listener throws, and unlocks synchronously on `abort`/external `signal`/`timeout`).
+   - Browser macrotasks cannot slip between `finally` and `await run()`; only microtask-scheduled resets or `subscribe(false)` re-entry need a local generation ref.
+8. **Runtime**: `Node.js >= 22`, ESM/CJS only — never reference removed UMD (`dist/index.umd.js`).
 
-## Migrating from v2 to v3
+## Migrating v2 to v3
 
-- Replace `asyncWave([a, fn1, fn2], { onBefore, onSuccess, onError, onAbort, onSettled, signal, timeout })` with `asyncWave(async (scope) => { ... }, { signal, timeout })` and branch on `outcome.status`.
-- Move `onBefore`/`onSettled` loading state and manual `controllerRef` boilerplate to `createWaveRunner({ mode: 'latest' | 'drop' })` + `subscribe()` (or `useWaveRunner({ mode })` in React).
-- Replace `stepIndex`/`stepName` error logging with explicit minifier-safe `scope.step('id', () => ...)` (with `if (!res.ok) throw` inside the step) and `outcome.context.stepId`.
-- Replace any reliance on rejected Promises inside multi-step TanStack Query hooks with the 4-line throwing bridge, and switch toasts to `toast.loading()` + `outcome.status` branching.
-- Update Node requirement from `>=18` to `>=22` and replace any UMD script tags with ESM imports.
+- `asyncWave([a, fn1, fn2], opts)` → `asyncWave(async (scope) => { ... }, opts)` + `outcome.status` branching.
+- `onBefore`/`onSettled` + `controllerRef` → `createWaveRunner({ mode })` + `subscribe()` or `useWaveRunner({ mode })`.
+- `stepName`/`stepIndex` → `scope.step('id', () => ...)` + `outcome.context.stepId`.
+- Update Node `>= 18` → `>= 22` and replace UMD `<script>` tags with `<script type="module">` (`https://esm.sh/async-wave@3`).
